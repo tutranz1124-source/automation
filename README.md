@@ -19,7 +19,7 @@ Run `start.bat version` to identify the exact local source commit, checkout clea
 
 ### Updating an existing installation
 
-Pause waiting sessions and finish any active operations or provider batches. Close the local dashboard server and all other orchestrator processes before changing source or dependencies. From a clean trusted checkout, record the current commit with `start.bat version`, then run:
+Pause waiting sessions and finish any active operations or provider batches. Close the local dashboard server and all other orchestrator processes before changing source or dependencies. From a clean trusted checkout, record the current commit with `start.bat version`. Run `start.bat update-check --confirm-stopped` before pulling, and review the result. This offline metadata preflight refuses SQLite sidecars, mismatched schema versions, active/recovery sessions, unresolved provider attempts and incomplete releases/receipts. It does not initialize or migrate databases, verify backups or prove processes have stopped; the confirmation is your responsibility. Historical unconfirmed cleanup requires local inspection. Do not remove sidecars or edit records to bypass a blocker. Once reviewed, then run:
 
 ```bat
 git pull --ff-only origin main
@@ -28,7 +28,7 @@ start.bat version
 start.bat doctor --probe-runner
 ```
 
-Stop if any command fails. Do not force reset, delete runtime data, or automatically downgrade a database. Source rollback and runtime recovery are separate operations; back up important runtime and retained Git branches before updating. No automatic pull, dependency upgrade, schema downgrade or destructive environment repair is performed by the launcher. The Windows launcher CI separately exercises installation and offline commands from a parent folder with a space-containing checkout path.
+Stop if any command fails. Repeat `start.bat update-check --confirm-stopped` after updating the installation but before starting the dashboard. A schema mismatch needs a separate reviewed migration procedure; do not use normal startup to bypass it. Do not force reset, delete runtime data, or automatically downgrade a database. Source rollback and runtime recovery are separate operations; back up important runtime and retained Git branches before updating. No automatic pull, dependency upgrade, schema downgrade or destructive environment repair is performed by the launcher. The Windows launcher CI separately exercises installation and offline commands from a parent folder with a space-containing checkout path.
 
 Alternatively create a virtual environment and install with `python -m pip install -c requirements-constraints.txt -e ".[dev]"`. Use `python -m automation --help`.
 
