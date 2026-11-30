@@ -26,7 +26,7 @@
   const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
   if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=rawJson?body:JSON.stringify(body);}
   const response=await fetch('/api'+path,opts);
-  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';clearSuggestions();clearHandoff();clearIde();controls();}
+  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';clearSuggestions();clearHandoff();clearIde();$('storage-output').textContent='No inventory loaded.';controls();}
   if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
   const value=await response.json();
   if(authExpired)throw Error('Token expired; reopen launch URL.');
@@ -44,6 +44,7 @@
   $('refresh-recent-profiles').disabled=!ready;
   $('profile-edit-status').textContent=profileJsonDirty?'Unapplied JSON edits — Apply profile or explicitly discard them before starting.':'No unapplied JSON edits. Review visible fields and execution policy.';
   $('new-session').disabled=!ready;
+  $('scan-storage').disabled=!ready;
   $('reuse-profile').disabled=!ready||!profile;
   $('mode-manual').disabled=busy||!!batchInfo.active;
   $('mode-codex').disabled=!connected||busy||!!batchInfo.active||!batchInfo.enabled;
@@ -238,6 +239,16 @@
   $('response-hint').textContent=bundle?'Select one JSON file containing envelope and patch.':'Select the JSON envelope and matching patch file.';
   clearResponse();$('prompt-output').value='';controls();
  }
+ $('scan-storage').onclick=()=>action(async()=>{
+  $('storage-output').textContent='Scanning local runtime…';
+  try{
+   const result=await api('/storage');
+   const size=bytes=>bytes===null?'Unavailable':bytes.toLocaleString()+' bytes';
+   const rows=Object.entries(result.categories).map(([name,value])=>name+': '+size(value.bytes)+' · '+value.files+' files');
+   $('storage-output').textContent=[result.complete?'Inventory complete':'Partial inventory — limits or skipped entries',...rows,'Total logical size: '+size(result.total_bytes),'Volume free: '+size(result.volume_free_bytes),'Entries inspected: '+result.entries_inspected,'Skipped entries: '+result.skipped_entries,result.measurement,result.cleanup_policy].join('\n');
+   return 'Storage inventory ready. No files removed.';
+  }catch(e){$('storage-output').textContent='No inventory loaded.';throw e;}
+ });
  $('new-session').onclick=()=>showCreate();$('reuse-profile').onclick=()=>{if(profile)showCreate(profile.profile);};
  $('recent-profile').onchange=controls;
  $('refresh-recent-profiles').onclick=loadRecentProfiles;

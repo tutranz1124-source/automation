@@ -47,6 +47,10 @@ The manual Dashboard defaults to Compact prompt. It removes JSON formatting whit
 
 Expand Open in local IDE on a waiting, paused or terminal session and select Find workspace. Copy the verified managed folder path into your editor's Open Folder dialog for read-only review. Avoid editor extensions or background tasks that modify managed files. Copy original folder is available separately for manual patch review/apply. After release, the managed folder is unavailable and only the original folder is offered. Ownership, checkpoint and release evidence are rechecked before copying. No editor process, command, custom URI or shell is launched by the server.
 
+### Local runtime storage
+
+Open Local runtime storage and select Scan storage, or run `start.bat storage`. The inventory reports logical bytes by category, volume free space, and whether the bounded scan was partial (20,000 entries maximum). It skips redirected paths, hard-linked files and inaccessible entries; live files may change while scanning. No files, Git metadata or database records are removed. Use existing explicit Release worktree on a clean terminal session; do not delete scratch or recovery evidence blindly.
+
 ## Experimental manual workflow
 
 Start with a disposable clean Git repository. Copy config/example.yaml to a private profile outside the tool repo. Set its real project root, explicit allowed paths and trusted local verification commands. The example remains blocked. Only for code you trust and after reviewing commands, set verification.mode to trusted_project and security.require_network_denial to false. This is not a sandbox. On Windows use a native executable (e.g. python.exe or node.exe), not .cmd/.bat. Avoid commands that write to the worktree. Save the task in a private UTF-8 text file.

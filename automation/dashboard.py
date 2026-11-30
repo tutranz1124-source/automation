@@ -33,6 +33,7 @@ from .context_suggestions import suggest_context
 from .local_diagnostics import local_diagnostics
 from .handoff import export_handoff
 from .ide import workspace_location
+from .storage import storage_inventory
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -228,6 +229,10 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
     async def automation_stop(session_id: str, request: Request):
         body = await _body(request, StopRequest, 1024)
         return await _call(batches.stop, _session(session_id), body.job_id)
+
+    @app.get("/api/storage", dependencies=auth)
+    async def storage():
+        return await _call(storage_inventory, engine.store.path.parent)
 
     @app.get("/api/sessions", dependencies=auth)
     async def sessions(limit: int = 100):

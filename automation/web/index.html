@@ -8,6 +8,7 @@
 <button id="new-session" class="primary">+ New task</button><label class="filter-label">Find sessions<input id="session-search" type="search" placeholder="Project, ID or state"></label><div id="sessions" class="session-list"></div></aside>
 <section class="workspace">
 <div id="message" role="status" aria-live="polite"></div>
+<details class="panel" id="storage-panel"><summary>Local runtime storage</summary><p class="muted">On-demand inventory of local data. Does not delete files or modify Git or SQLite. Release clean terminal worktrees using session maintenance.</p><button id="scan-storage" type="button">Scan storage</button><pre id="storage-output" class="preview">No inventory loaded.</pre></details>
 <section id="create" class="panel" hidden>
 <h1>Start a task</h1><p id="create-hint" class="muted">Use a disposable, clean Git repository for initial testing.</p>
 <div class="fields"><label>Recent projects<select id="recent-profile"><option value="">Choose a previous project</option></select></label><div class="actions"><button id="load-recent-profile" type="button">Use settings</button><button id="refresh-recent-profiles" type="button">Refresh</button></div></div><p id="recent-profile-hint" class="muted">Reuse recent project settings only. A new task and execution approval are required.</p><label>Task<textarea id="task" rows="4" maxlength="16000" placeholder="Describe the change and acceptance criteria"></textarea></label>

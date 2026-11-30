@@ -376,3 +376,14 @@ def test_ide_location_requires_local_token(monkeypatch):
         assert c.get(url).status_code == 401
         assert c.get(url, headers=AUTH).json() == {"session_id":"a"*32}
         assert c.get(url, headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403
+
+
+def test_storage_inventory_endpoint_is_private(monkeypatch, tmp_path):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "storage_inventory", lambda root: {"total_bytes": 10})
+    engine = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "state.sqlite3"))
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        assert c.get("/api/storage").status_code == 401
+        assert c.get("/api/storage", headers=AUTH).json() == {"total_bytes":10}
+        assert c.get("/api/storage", headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403
