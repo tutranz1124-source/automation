@@ -22,7 +22,7 @@ function harness(){
   performance:{now:()=>0}};
  const hook=' fillProfile();updateManualFormat();controls();';
  assert.ok(source.includes(hook));
- const instrumented=source.replace(hook, " globalThis.ui={controls,renderState,loadReport,mayLeaveDraft,select,set(v){if('state' in v)state=v.state;if('profile' in v)profile=v.profile;if('selected' in v)selected=v.selected;if('connected' in v)connected=v.connected;if('draftEdited' in v)draftEdited=v.draftEdited;}};return;");
+ const instrumented=source.replace(hook, " globalThis.ui={controls,renderState,loadReport,mayLeaveDraft,select,fillProfile,createIssue,set(v){if('state' in v)state=v.state;if('profile' in v)profile=v.profile;if('selected' in v)selected=v.selected;if('connected' in v)connected=v.connected;if('draftEdited' in v)draftEdited=v.draftEdited;}};return;");
  vm.runInNewContext(instrumented,sandbox);
  const id='a'.repeat(32);
  const state={session_id:id,state:'WAITING_FOR_PROVIDER',revision:1,iteration:2,last_accepted_commit:'b'.repeat(40),updated_at:new Date().toISOString(),consecutive_failures:0};
@@ -73,4 +73,30 @@ test('late feedback cannot overwrite a different iteration selection',async()=>{
  await current;
  assert.equal(h.elements.get('copy-feedback').disabled,false);
  assert.match(h.elements.get('feedback-summary').textContent,/Iteration 1/);
+});
+
+
+test('task readiness requires complete fields and explicit supported policy',()=>{
+ const h=harness();
+ h.ui.fillProfile();
+ assert.match(h.ui.createIssue(),/project name/);
+ h.elements.get('project-name').value='Fixture';
+ h.elements.get('project-root').value='C:/fixture';
+ assert.match(h.ui.createIssue(),/Describe the task/);
+ h.elements.get('task').value='Fix import';
+ h.elements.get('argv').value='invalid';
+ assert.match(h.ui.createIssue(),/valid JSON/);
+ h.elements.get('argv').value='["python","-m","pytest"]';
+ assert.match(h.ui.createIssue(),/trusted-project/);
+ h.elements.get('policy').value='trusted_project';
+ h.elements.get('policy').onchange();
+ assert.equal(h.ui.createIssue(),'');
+ assert.equal(h.elements.get('start').disabled,true);
+ h.elements.get('start-approval').checked=true;
+ h.ui.controls();
+ assert.equal(h.elements.get('start').disabled,false);
+ h.elements.get('task').value='Updated task';
+ h.elements.get('task').oninput();
+ assert.equal(h.elements.get('start-approval').checked,false);
+ assert.equal(h.elements.get('start').disabled,true);
 });

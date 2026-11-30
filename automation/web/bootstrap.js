@@ -13,7 +13,7 @@
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
  let recentProfiles=[], contextReview=null, handoffReview=null, ideReview=null;
- let draftEdited=false, feedbackLoadedIteration=null, feedbackPendingIteration=null;
+ let draftEdited=false, projectEdited=false, recentTicket=0, recentLoading=false, feedbackLoadedIteration=null, feedbackPendingIteration=null;
  let listKey="", feedbackTicket=0, lastPoll=0, profileJsonDirty=false, inspectedRevision=null, loadingProfile=null, profileLoadFailed=false, initialSelection=true, authExpired=false;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
@@ -45,11 +45,14 @@
   $('retry-session').hidden=!profileLoadFailed||!selected;
   $('retry-session').disabled=!connected||busy||loadingProfile!==null;
   updateWaitingHint();
-  $('start').disabled=!ready||profileJsonDirty||!$('start-approval').checked||$('policy').value!=='trusted_project';
-  $('start-approval').disabled=!ready||profileJsonDirty;
+  const issue=createIssue();
+  $('start').disabled=!ready||!!issue||!$('start-approval').checked;
+  $('start-approval').disabled=!ready||!!issue;
+  $('start-hint').textContent=issue||(!$('start-approval').checked?'Confirm execution permission to continue.':'Ready to review the complete profile and start baseline verification.');
+  updateScopeSummary();
   $('recent-profile').disabled=!ready||!recentProfiles.length;
   $('load-recent-profile').disabled=!ready||!recentProfiles.some(p=>p.session_id===$('recent-profile').value);
-  $('refresh-recent-profiles').disabled=!ready;
+  $('refresh-recent-profiles').disabled=!ready||recentLoading;
   $('profile-edit-status').textContent=profileJsonDirty?'Unapplied JSON edits — Apply profile or explicitly discard them before starting.':'No unapplied JSON edits. Review visible fields and execution policy.';
   $('new-session').disabled=!ready;
   $('scan-storage').disabled=!ready;
@@ -157,6 +160,25 @@
   invalidate();$('manual-format').value='separate';updateManualFormat();$('include').value='';$('prompt-output').value='';
   resetFeedback();$('feedback-raw').open=false;$('context-settings').open=false;$('prompt-options').open=false;$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
  }
+ function createIssue(){
+  if(profileJsonDirty)return 'Apply or discard the pending profile JSON edits.';
+  if(!$('project-name').value.trim())return 'Enter a project name.';
+  if(!$('project-root').value.trim())return 'Enter the local repository path.';
+  if(!$('task').value.trim())return 'Describe the task and expected result.';
+  const scope=lines($('scope').value);
+  if(!scope.length||scope.length>256||scope.some(p=>p.length>1024))return 'Enter 1–256 allowed paths, each within 1024 characters.';
+  try{const argv=JSON.parse($('argv').value);if(!Array.isArray(argv)||!argv.length||argv.length>128||argv.some(x=>typeof x!=='string'||!x.length||x.length>4096||x.includes('\0'))||!argv[0].trim())throw Error();}
+  catch(e){return 'Enter a valid JSON array of command arguments in Scope and verification.';}
+  if($('policy').value!=='trusted_project'||draft.security.require_network_denial!==false)return 'Choose trusted-project execution explicitly. No sandbox is available.';
+  return '';
+ }
+ function updateScopeSummary(){
+  const count=lines($('scope').value).length, commands=draft.verification.commands;
+  $('scope-summary').textContent=count+' allowed paths · '+commands.length+' verification commands · '+draft.execution.max_iterations+' max iterations';
+  let first;try{first=JSON.parse($('argv').value);}catch(e){first=null;}
+  const preview=commands.map((command,index)=>({name:command.name,required:command.required,argv:index===0?first:command.argv}));
+  $('command-summary').textContent=pretty(preview);
+ }
  function fillProfile(){
   $('project-name').value=draft.project.name;$('project-root').value=draft.project.root;
   $('scope').value=draft.project.allowed_paths.join('\n');$('argv').value=JSON.stringify(draft.verification.commands[0].argv);
@@ -172,7 +194,7 @@
  async function applyProfile(raw){
   // Validate the original bytes before changing the existing form or draft.
   const result=await api('/profile/validate',raw,true);
-  draft=structuredClone(result.profile);fillProfile();draftEdited=true;
+  draft=structuredClone(result.profile);fillProfile();draftEdited=true;projectEdited=true;
  }
  function mayLeaveDraft(){
   return $('create').hidden||!draftEdited||window.confirm('Discard this unsaved task and project settings?');
@@ -182,29 +204,32 @@
   draft=structuredClone(source||defaults);
   // Reuse settings, never the previous task or authorization.
   draft.verification.mode='blocked';draft.security.require_network_denial=true;
-  generation++;selected=null;state=null;profile=null;loadingProfile=null;profileLoadFailed=false;clearContext();fillProfile();$('task').value='';draftEdited=false;
+  generation++;selected=null;state=null;profile=null;loadingProfile=null;profileLoadFailed=false;clearContext();fillProfile();$('task').value='';draftEdited=false;projectEdited=!!source;
   $('create-hint').textContent=source?'Profile copied from this session. Review scope and commands, then explicitly select execution policy.':'Use a disposable, clean Git repository for initial testing.';
-  recentProfiles=[];renderRecentProfiles();
+  recentProfiles=[];recentLoading=false;recentTicket++;renderRecentProfiles();
   $('scope-settings').open=!source;$('advanced-profile').open=false;
   $('create').hidden=false;$('detail').hidden=true;$('empty').hidden=true;renderList(lastRows);controls();$('task').focus();
   loadRecentProfiles();
  }
  function renderRecentProfiles(){
-  const select=$('recent-profile');select.replaceChildren();
+  const select=$('recent-profile'),previous=select.value;select.replaceChildren();
   const first=document.createElement('option');first.value='';first.textContent='Choose a previous project';select.append(first);
   for(const entry of recentProfiles){
    const option=document.createElement('option');option.value=entry.session_id;option.textContent=entry.name+' — '+entry.root;select.append(option);
   }
+  select.value=recentProfiles.some(p=>p.session_id===previous)?previous:'';
   controls();
  }
  async function loadRecentProfiles(){
-  const g=generation;
+  if(recentLoading||$('create').hidden)return;
+  const g=generation,ticket=++recentTicket;recentLoading=true;controls();
   try{
    const rows=await api('/profiles/recent');
-   if(g!==generation||$('create').hidden)return;
+   if(g!==generation||ticket!==recentTicket||$('create').hidden)return;
    recentProfiles=rows.filter(p=>idOk(p.session_id));renderRecentProfiles();
    $('recent-profile-hint').textContent=recentProfiles.length?'Latest settings from up to 20 projects in the last 100 sessions. Task text is not copied.':'No previous projects yet. Enter settings below.';
-  }catch(e){if(g===generation&&!$('create').hidden)$('recent-profile-hint').textContent='Recent projects unavailable. You can enter settings manually or refresh.';}
+  }catch(e){if(g===generation&&ticket===recentTicket&&!$('create').hidden)$('recent-profile-hint').textContent='Recent projects unavailable. You can enter settings manually or refresh.';}
+  finally{if(ticket===recentTicket){recentLoading=false;controls();}}
  }
  let lastRows=[];
  function renderList(rows){
@@ -303,12 +328,12 @@
  $('load-recent-profile').onclick=()=>action(async()=>{
   const entry=recentProfiles.find(p=>p.session_id===$('recent-profile').value);
   if(!entry)throw Error('Choose a recent project first.');
-  if(!window.confirm('Replace the current profile settings? Your task text will be preserved. Execution must be approved again.'))return 'Profile unchanged.';
+  if(projectEdited&&!window.confirm('Replace the current profile settings? Your task text will be preserved. Execution must be approved again.'))return 'Profile unchanged.';
   const result=await api('/profiles/recent/'+entry.session_id);
   if(result.source_digest!==entry.digest)throw Error('Saved settings changed; refresh recent projects.');
   const safe=structuredClone(result.profile);
   safe.verification.mode='blocked';safe.security.require_network_denial=true;
-  draft=safe;fillProfile();draftEdited=true;$('scope-settings').open=true;
+  draft=safe;fillProfile();draftEdited=true;projectEdited=true;$('scope-settings').open=false;
   return 'Project settings loaded. Review commands and scope, then select execution policy.';
  });
  $('session-search').oninput=()=>renderList(lastRows);
@@ -316,16 +341,16 @@
  $('refresh').onclick=()=>refresh();
  $('retry-session').onclick=()=>{if(selected&&!busy)select(selected);};
  $('start-approval').onchange=controls;$('submit-approval').onchange=controls;
- $('policy').onchange=()=>{draftEdited=true;const mode=$('policy').value;draft.verification.mode=mode;draft.security.require_network_denial=mode!=='trusted_project';
+ $('policy').onchange=()=>{draftEdited=true;projectEdited=true;const mode=$('policy').value;draft.verification.mode=mode;draft.security.require_network_denial=mode!=='trusted_project';
   if(!profileJsonDirty){try{draft=collect();}catch(e){/* Keep incomplete visible fields; do not require a full form here. */}$('profile-json').value=pretty(draft);}
   $('start-approval').checked=false;controls();};
- for(const id of ['project-name','project-root','scope','argv','task'])$(id).oninput=()=>{draftEdited=true;$('start-approval').checked=false;controls();};
- $('profile-json').oninput=()=>{draftEdited=true;profileJsonDirty=true;$('start-approval').checked=false;controls();};
+ for(const id of ['project-name','project-root','scope','argv','task'])$(id).oninput=()=>{draftEdited=true;if(id!=='task')projectEdited=true;$('start-approval').checked=false;controls();};
+ $('profile-json').oninput=()=>{draftEdited=true;projectEdited=true;profileJsonDirty=true;$('start-approval').checked=false;controls();};
  $('sync-profile').onclick=()=>{try{if(profileJsonDirty&&!window.confirm('Discard unapplied JSON edits and use the visible fields?'))return;draft=collect();$('profile-json').value=pretty(draft);profileJsonDirty=false;$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
  $('apply-profile').onclick=()=>action(async()=>{await applyProfile($('profile-json').value);});
  $('profile-file').onchange=()=>action(async()=>{try{const file=$('profile-file').files[0];if(!file||file.size>131072)throw Error('Select a JSON profile within 128 KiB.');if(profileJsonDirty&&!window.confirm('Replace unapplied JSON edits with the imported profile?'))return;await applyProfile(await file.arrayBuffer());}finally{$('profile-file').value='';}});
  $('start').onclick=()=>action(async()=>{
-  if(profileJsonDirty)throw Error('Apply or discard pending JSON edits before starting.');
+  const issue=createIssue();if(issue)throw Error(issue);
   const p=collect(),task=$('task').value.trim();if(!task||!$('start-approval').checked)throw Error('Task and approval required.');
   if(p.verification.mode!=='trusted_project'||p.security.require_network_denial!==false)throw Error('Choose a supported trusted-project policy explicitly.');
   if(!window.confirm('Authorize execution with your OS permissions? No sandbox.\n\n'+pretty(p)))throw Error('Start cancelled.');

@@ -34,3 +34,5 @@ footer{padding:20px;text-align:center;color:var(--muted);font-size:12px}
 @media(max-width:1050px){main{grid-template-columns:220px minmax(0,1fr)}.workflow{grid-template-columns:1fr}.workspace{padding:18px}}
 @media(max-width:720px){.top{position:static;padding:12px 14px;align-items:flex-start}.sub{display:none}main{grid-template-columns:1fr}.sidebar{position:static;border-right:0;border-bottom:1px solid var(--line);padding:14px}.session-list{grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));max-height:220px}.workspace{padding:12px}.panel{padding:16px}.fields{grid-template-columns:1fr}.metrics{gap:6px}.metrics div{padding:8px}.metrics strong{font-size:16px}.metrics span{font-size:11px}}
 @media(max-width:380px){.metrics{grid-template-columns:1fr}.header-status{justify-content:flex-start}.top{flex-wrap:wrap}}
+
+.form-section{border-top:1px solid var(--line);padding-top:16px;margin-top:16px}.form-section h2{margin-bottom:6px}.form-section .recent-projects{align-items:center}.form-section .recent-projects .actions{align-self:end;margin-bottom:12px}.form-section #start-hint{margin:12px 0}.form-section #command-summary{max-height:180px}
