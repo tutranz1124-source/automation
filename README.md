@@ -45,7 +45,7 @@ The manual Dashboard defaults to Compact prompt. It removes JSON formatting whit
 
 ### IDE folder handoff
 
-Expand Open in local IDE on a waiting, paused or terminal session and select Find workspace. Copy the verified managed folder path into your editor's Open Folder dialog for read-only review. Avoid editor extensions or background tasks that modify managed files. Copy original folder is available separately for manual patch review/apply. After release, the managed folder is unavailable and only the original folder is offered. Ownership, checkpoint and release evidence are rechecked before copying. No editor process, command, custom URI or shell is launched by the server.
+Expand Open in local IDE on a waiting, paused or terminal session and select Find workspace. Copy the verified managed folder path into your editor's Open Folder dialog for read-only review. Avoid editor extensions or background tasks that modify managed files. Copy original folder is available separately for manual patch review/apply. After release, the managed folder is unavailable and only the original folder is offered. Ownership, checkpoint and release evidence are rechecked before copying. Both IDE location and patch handoff share the same read-only checkpoint validation; a reappearing released folder or Git metadata blocks review. No editor process, command, custom URI or shell is launched by the server.
 
 ### Local runtime storage
 

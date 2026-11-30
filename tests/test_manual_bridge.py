@@ -239,10 +239,29 @@ def test_ide_location_verified_and_released(controller):
     from automation.patch_engine import RecoveryRequired
     with pytest.raises(RecoveryRequired):
         workspace_location(engine, state.session_id)
-    (worktree / "src/a.txt").write_text("original\n")
+    (worktree / "src/a.txt").write_bytes(b"original\n")
     state = engine.cancel_waiting(state.session_id)
     engine.release(state.session_id, confirmed=True)
     result = workspace_location(engine, state.session_id)
     assert result["released"] is True
     assert result["worktree_path"] is None
     assert result["origin_path"] == str(root.resolve())
+
+
+def test_released_checkpoint_review_rejects_reappearing_folder(controller):
+    from automation.ide import workspace_location
+    from automation.handoff import export_handoff
+    from automation.patch_engine import RecoveryRequired
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    state = engine.cancel_waiting(state.session_id)
+    engine.release(state.session_id, confirmed=True)
+    assert workspace_location(engine, state.session_id)["released"]
+    assert export_handoff(engine, state.session_id)["bytes"] == 0
+    path = engine.manager.worktrees / state.worktree_id
+    path.mkdir()
+    (path / "keep.txt").write_bytes(b"unexpected")
+    for inspect in (workspace_location, export_handoff):
+        with pytest.raises(RecoveryRequired):
+            inspect(engine, state.session_id)
+    assert (path / "keep.txt").read_bytes() == b"unexpected"

@@ -26,7 +26,7 @@
   const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
   if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=rawJson?body:JSON.stringify(body);}
   const response=await fetch('/api'+path,opts);
-  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';clearSuggestions();clearHandoff();clearIde();$('storage-output').textContent='No inventory loaded.';controls();}
+  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';clearSuggestions();clearHandoff();clearIde();$('storage-output').textContent='No inventory loaded.';$('diagnostic-output').textContent='No diagnostics loaded.';$('manual-note').value='';$('batch-note').value='';controls();}
   if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
   const value=await response.json();
   if(authExpired)throw Error('Token expired; reopen launch URL.');
@@ -275,7 +275,7 @@
  $('profile-json').oninput=()=>{profileJsonDirty=true;$('start-approval').checked=false;controls();};
  $('sync-profile').onclick=()=>{try{if(profileJsonDirty&&!window.confirm('Discard unapplied JSON edits and use the visible fields?'))return;draft=collect();$('profile-json').value=pretty(draft);profileJsonDirty=false;$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
  $('apply-profile').onclick=()=>action(async()=>{await applyProfile($('profile-json').value);});
- $('profile-file').onchange=()=>action(async()=>{try{const file=$('profile-file').files[0];if(!file||file.size>131072)throw Error('Select a JSON profile within 128 KiB.');if(profileJsonDirty&&!window.confirm('Replace unapplied JSON edits with the imported profile?'))return;await applyProfile(await file.text());}finally{$('profile-file').value='';}});
+ $('profile-file').onchange=()=>action(async()=>{try{const file=$('profile-file').files[0];if(!file||file.size>131072)throw Error('Select a JSON profile within 128 KiB.');if(profileJsonDirty&&!window.confirm('Replace unapplied JSON edits with the imported profile?'))return;await applyProfile(await file.arrayBuffer());}finally{$('profile-file').value='';}});
  $('start').onclick=()=>action(async()=>{
   if(profileJsonDirty)throw Error('Apply or discard pending JSON edits before starting.');
   const p=collect(),task=$('task').value.trim();if(!task||!$('start-approval').checked)throw Error('Task and approval required.');
