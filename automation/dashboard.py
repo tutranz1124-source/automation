@@ -26,11 +26,8 @@ from .feedback import provider_feedback
 from .manual_bridge import MAX_CONTEXT_FILES, MAX_ENVELOPE_BYTES, prepare_prompt
 from .providers import StructuredJSONCodec, MAX_BUNDLE_BYTES, _assert_binding
 from .patches import parse_patch, validate_scope
-from .orchestrator import SessionBusy
-from .patch_engine import RecoveryRequired
-from .verification import ExecutionBlocked
-from .codex_provider import ProviderStopped
 from .batch_control import BatchController
+from .diagnostics import diagnose_error
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -115,15 +112,11 @@ def _session(value):
 async def _call(fn, *args, **kwargs):
     try:
         return await run_in_threadpool(fn, *args, **kwargs)
-    except KeyError:
-        raise HTTPException(404, "Local record not found") from None
-    except (SessionBusy, RecoveryRequired, ExecutionBlocked, ProviderStopped, StateConflict):
-        raise HTTPException(409, "Operation blocked; inspect local session") from None
-    except (ValueError, ValidationError):
-        raise HTTPException(422, "Operation rejected; check inputs and session state") from None
     except Exception as exc:
-        LOG.error("Dashboard operation failed (%s)", type(exc).__name__)
-        raise HTTPException(500, "Local operation failed; inspect session") from None
+        diagnostic = diagnose_error(exc)
+        if diagnostic.status >= 500:
+            LOG.error("Dashboard operation failed (%s)", diagnostic.code)
+        raise HTTPException(diagnostic.status, diagnostic.text()) from None
 
 
 def _dump(model):

@@ -165,3 +165,11 @@ def test_list_rejects_mismatched_stored_revision(session):
         db.execute("UPDATE sessions SET revision=revision+1 WHERE session_id=?", (state.session_id,))
     with pytest.raises(StateConflict):
         store.list_sessions()
+
+
+def test_cli_safe_error_category(tmp_path, caplog):
+    import logging
+    with caplog.at_level(logging.ERROR, logger="automation"):
+        assert main(["validate-profile", str(tmp_path / "PRIVATE-missing.yaml")]) == 1
+    assert "[LOCAL_IO_ERROR]" in caplog.text
+    assert "PRIVATE-missing.yaml" not in caplog.text

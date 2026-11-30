@@ -177,7 +177,7 @@
  }
  async function action(fn){
   if(busy||!connected||batchInfo.active)return;busy=true;controls();renderList(lastRows);message('Working locally…');
-  try{await fn();message('Operation finished. Review current session state.');}
+  try{const outcome=await fn();message(typeof outcome==='string'?outcome:'Operation finished. Review current session state.');}
   catch(e){message(e.message+' — inspect the session before retrying.');}
   finally{busy=false;controls();renderList(lastRows);await refresh();}
  }
@@ -208,6 +208,7 @@
   if(p.verification.mode!=='trusted_project'||p.security.require_network_denial!==false)throw Error('Choose a supported trusted-project policy explicitly.');
   if(!window.confirm('Authorize execution with your OS permissions? No sandbox.\n\n'+pretty(p)))throw Error('Start cancelled.');
   const s=await api('/sessions',{profile:p,task,approve_trusted:true});$('create').hidden=true;busy=false;await select(s.session_id);busy=true;
+  return s.state==='FAILED'?'Baseline verification failed. Inspect the session before starting another task.':s.state==='WAITING_FOR_PROVIDER'?'Baseline passed. Prepare the first prompt.':'Session created. Review its state before continuing.';
  });
  $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle'});if(id!==selected||revision!==state.revision)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
  $('include').addEventListener('input',()=>{$('prompt-output').value='';controls();});
@@ -238,9 +239,17 @@
   $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');
  });
  function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
+ function submissionMessage(result){
+  const r=result.feedback,s=result.state.state;
+  if(r.rollback_status==='pass')return 'Verification did not pass. Candidate rolled back to the accepted checkpoint. Review feedback.';
+  if(r.apply_status==='fail')return 'Patch rejected. Review feedback and correct the response before continuing.';
+  if(r.verification_status==='blocked'||s==='RECOVERY_REQUIRED')return 'Verification blocked or recovery required. Inspect the current session.';
+  if(r.verification_status==='pass')return s==='COMPLETED'?'Verification passed. Task completed. Review the accepted checkpoint.':'Verification passed. Review the checkpoint and next action.';
+  return 'Response processed. Review feedback and session state.';
+ }
  $('submit').onclick=()=>action(async()=>{
   if(!reviewed||reviewed.session!==selected||reviewed.revision!==state.revision||reviewed.digest!==profile.digest||!$('submit-approval').checked)throw Error('Review the current response and approval again.');
-  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;$('feedback-output').textContent=pretty(result.feedback);}$('envelope').value='';$('patch').value='';
+  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;$('feedback-output').textContent=pretty(result.feedback);}$('envelope').value='';$('patch').value='';return submissionMessage(result);
  });
  $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');const ticket=++feedbackTicket,id=selected;const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent=pretty(result);});
  for(const id of ['include','batch-note','batch-calls'])$(id).addEventListener('input',invalidateBatch);

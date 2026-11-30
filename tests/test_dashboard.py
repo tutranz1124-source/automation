@@ -265,3 +265,32 @@ def test_body_validation_uses_worker_thread():
         assert worker_thread != event_loop_thread
 
     asyncio.run(check())
+
+
+def test_safe_error_categories_at_api_boundary():
+    from automation.git import GitError
+    from automation.patch_engine import RecoveryRequired
+    from automation.codex_provider import ProviderUncertain
+    from automation.session_lock import SessionBusy
+    from automation.store import StateConflict
+    from automation.verification import ExecutionBlocked
+    from automation.workspace import WorkspaceError
+    from automation.artifacts import ArtifactConflict
+    import sqlite3
+
+    cases = [(GitError, "GIT_ERROR", 409), (RecoveryRequired, "RECOVERY_REQUIRED", 409),
+             (ProviderUncertain, "PROVIDER_UNCERTAIN", 409), (SessionBusy, "SESSION_BUSY", 409),
+             (StateConflict, "STATE_CONFLICT", 409), (ExecutionBlocked, "EXECUTION_BLOCKED", 409),
+             (WorkspaceError, "WORKSPACE_ERROR", 409), (ArtifactConflict, "ARTIFACT_CONFLICT", 409),
+             (sqlite3.OperationalError, "DATABASE_ERROR", 500), (ValueError, "INVALID_INPUT", 422),
+             (OSError, "LOCAL_IO_ERROR", 500), (RuntimeError, "LOCAL_ERROR", 500)]
+    for kind, code, status in cases:
+        def fail(session):
+            raise kind("PRIVATE path and token")
+        engine = SimpleNamespace(store=SimpleNamespace(get=fail))
+        with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                        client=("127.0.0.1", 12345)) as c:
+            result = c.get("/api/sessions/" + "a"*32, headers=AUTH)
+            assert result.status_code == status
+            assert result.json()["detail"].startswith(f"[{code}]")
+            assert "PRIVATE" not in result.text
