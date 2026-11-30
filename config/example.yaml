@@ -1,0 +1,32 @@
+# Illustrative contract, not executable configuration yet.
+schema_version: 1
+project:
+  name: Example Project
+  root: C:/Projects/example
+  allowed_paths: [src/, tests/]
+workspace:
+  strategy: git_worktree
+  require_clean_origin: true
+  auto_push: false
+  auto_merge: false
+execution:
+  max_iterations: 10
+  max_consecutive_failures: 3
+  max_system_retries: 3
+  provider_timeout_seconds: 900
+  command_timeout_seconds: 300
+  max_patch_bytes: 1048576
+  max_log_bytes: 262144
+  auto_rollback: true
+verification:
+  mode: blocked
+  commands:
+    - name: test
+      argv: [python, -m, pytest]
+      required: true
+security:
+  require_network_denial: true
+  redact_secrets: true
+  protected_paths: [.git, .env, ".env.*", "*.pem", "*.key"]
+provider:
+  type: manual_bridge
