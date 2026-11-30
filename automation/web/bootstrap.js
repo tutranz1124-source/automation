@@ -1,0 +1,141 @@
+'use strict';
+(() => {
+ const $ = id => document.getElementById(id);
+ const token = new URLSearchParams(location.hash.slice(1)).get('token');
+ history.replaceState(null, '', location.pathname);
+ const defaults = {
+  schema_version:1, project:{name:'',root:'',allowed_paths:['src/','tests/']},
+  workspace:{strategy:'git_worktree',require_clean_origin:true,auto_push:false,auto_merge:false},
+  execution:{max_iterations:10,max_consecutive_failures:3,max_system_retries:3,provider_timeout_seconds:900,command_timeout_seconds:300,max_patch_bytes:1048576,max_log_bytes:262144,auto_rollback:true},
+  verification:{mode:'blocked',commands:[{name:'test',argv:['python','-m','pytest','-p','no:cacheprovider'],required:true}]},
+  security:{require_network_denial:true,redact_secrets:true,protected_paths:['.git','.env','.env.*','*.pem','*.key']},provider:{type:'manual_bridge'}
+ };
+ let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
+ const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
+ const active=new Set(['COLLECTING_CONTEXT','VALIDATING_PATCH','CHECKPOINT_CREATED','APPLYING','VERIFYING','ACCEPTING','ROLLING_BACK','REPORTING']);
+ const idOk=id=>typeof id==='string'&&/^[0-9a-f]{32}$/.test(id);
+ const lines=value=>value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const message=text=>{$('message').textContent=text;};
+ const pretty=value=>JSON.stringify(value,null,2);
+ async function api(path,body){
+  if(!token)throw Error('Open the private URL printed in the terminal.');
+  const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
+  if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(body);}
+  const response=await fetch('/api'+path,opts);
+  if(response.status===401){connected=false;$('connection').textContent='Token expired; reopen launch URL';controls();}
+  if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
+  return response.json();
+ }
+ function controls(){
+  const ready=connected&&!busy, waiting=state?.state==='WAITING_FOR_PROVIDER', paused=state?.state==='PAUSED';
+  $('start').disabled=!ready||!$('start-approval').checked||$('policy').value!=='trusted_project';
+  $('new-session').disabled=!ready;
+  $('generate').disabled=!ready||!waiting||!profile;
+  $('preview-patch').disabled=!ready||!waiting||!profile;
+  $('submit').disabled=!ready||!waiting||!profile||!reviewed||!$('submit-approval').checked;
+  $('load-feedback').disabled=!ready||!state||state.iteration<1;
+  $('inspect').disabled=!ready||!state;
+  document.querySelectorAll('[data-control]').forEach(btn=>{
+   const action=btn.dataset.control;
+   btn.disabled=!ready||!state||!(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
+  });
+  for(const id of ['envelope','patch','include','submit-approval'])$(id).disabled=busy;
+  for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','start-approval','close-create'])$(id).disabled=busy;
+ }
+ function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';controls();}
+ function clearContext(){
+  invalidate();$('envelope').value='';$('patch').value='';$('include').value='';$('prompt-output').value='';
+  $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';
+ }
+ function fillProfile(){
+  $('project-name').value=draft.project.name;$('project-root').value=draft.project.root;
+  $('scope').value=draft.project.allowed_paths.join('\n');$('argv').value=JSON.stringify(draft.verification.commands[0].argv);
+  $('policy').value=draft.verification.mode;$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();
+ }
+ function collect(){
+  const value=structuredClone(draft);
+  value.project.name=$('project-name').value.trim();value.project.root=$('project-root').value.trim();value.project.allowed_paths=lines($('scope').value);
+  value.verification.commands[0].argv=JSON.parse($('argv').value);
+  if(!value.project.name||!value.project.root||!value.project.allowed_paths.length||!Array.isArray(value.verification.commands[0].argv)||!value.verification.commands[0].argv.length||value.verification.commands[0].argv.some(x=>typeof x!=='string'))throw Error('Complete project, scope and command fields.');
+  return value;
+ }
+ function applyProfile(value){
+  if(!value?.project||!Array.isArray(value.project.allowed_paths)||!value.verification?.commands?.length||!Array.isArray(value.verification.commands[0].argv))throw Error('Invalid profile shape.');
+  draft=value;fillProfile();
+ }
+ function showCreate(){generation++;selected=null;state=null;profile=null;clearContext();$('create').hidden=false;$('detail').hidden=true;$('empty').hidden=true;renderList(lastRows);controls();}
+ let lastRows=[];
+ function renderList(rows){
+  lastRows=rows;const parent=$('sessions');parent.replaceChildren();
+  for(const row of rows){if(!idOk(row.session_id))continue;const button=document.createElement('button');button.type='button';button.classList.toggle('selected',row.session_id===selected);button.disabled=busy;
+   button.textContent='Session '+row.session_id.slice(0,8);const small=document.createElement('small');small.textContent=row.state+' · Iteration '+row.iteration;button.append(small);button.onclick=()=>select(row.session_id);parent.append(button);}
+  if(!rows.length){const p=document.createElement('p');p.className='muted';p.textContent='No sessions yet.';parent.append(p);}
+ }
+ function renderState(value){
+  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){invalidate();$('prompt-output').value='';}
+  $('state').textContent=value.state.replaceAll('_',' ');$('state').dataset.tone=['FAILED','RECOVERY_REQUIRED','CANCELLED'].includes(value.state)?'warn':'normal';
+  $('iteration').textContent=value.iteration+(profile?' / '+profile.profile.execution.max_iterations:'');$('failures').textContent=value.consecutive_failures;
+  $('checkpoint').textContent=value.last_accepted_commit.slice(0,9);$('checkpoint').title=value.last_accepted_commit;
+  $('progress').max=profile?.profile.execution.max_iterations||Math.max(1,value.iteration);$('progress').value=value.iteration;
+  $('state-help').textContent=value.stop_reason|| (active.has(value.state)?'Operation may be running. Closing this tab does not cancel it.':value.state==='WAITING_FOR_PROVIDER'?'Ready for the next provider response.':value.state==='PAUSED'?'Resume to reopen the provider waiting window.':value.state==='RECOVERY_REQUIRED'?'Inspect locally; do not reset or remove locks blindly.':'Review the accepted checkpoint before release.');
+  if(!prior||prior.iteration!==value.iteration)$('feedback-iteration').value=Math.max(1,value.iteration);controls();
+ }
+ async function select(id){
+  if(busy||!idOk(id))return;
+  const g=++generation;selected=id;state=null;profile=null;clearContext();$('create').hidden=true;$('empty').hidden=true;$('detail').hidden=false;$('session-title').textContent='Session '+id.slice(0,8);$('session-task').textContent='Loading…';$('frozen-profile').textContent='';renderList(lastRows);controls();
+  try{const [s,p]=await Promise.all([api('/sessions/'+id),api('/sessions/'+id+'/profile')]);if(g!==generation)return;profile=p;$('session-title').textContent=p.profile.project.name;$('session-task').textContent=p.task||'';$('frozen-profile').textContent=pretty(p.profile);renderState(s);}
+  catch(e){if(g===generation)message(e.message);}
+ }
+ async function refresh(){
+  if(refreshing)return;refreshing=true;const g=generation;
+  try{const rows=await api('/sessions');connected=true;$('connection').textContent='Local · connected';renderList(rows);
+   if(selected&&g===generation){const id=selected;const value=await api('/sessions/'+id);if(g===generation&&selected===id&&(!state||value.revision>=state.revision))renderState(value);}
+  }catch(e){$('connection').textContent='Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;controls();}
+ }
+ async function action(fn){
+  if(busy||!connected)return;busy=true;controls();renderList(lastRows);message('Working locally…');
+  try{await fn();message('Operation finished. Review current session state.');}
+  catch(e){message(e.message+' — inspect the session before retrying.');}
+  finally{busy=false;controls();await refresh();}
+ }
+ async function readJson(file,limit){if(!file||file.size>limit)throw Error('Select a JSON file within size limit.');return JSON.parse(await file.text());}
+ $('new-session').onclick=showCreate;$('close-create').onclick=()=>{$('create').hidden=true;$('empty').hidden=false;};
+ $('refresh').onclick=refresh;
+ $('start-approval').onchange=controls;$('submit-approval').onchange=controls;
+ $('policy').onchange=()=>{const mode=$('policy').value;draft.verification.mode=mode;if(mode==='trusted_project')draft.security.require_network_denial=false;else draft.security.require_network_denial=true;$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();};
+ for(const id of ['project-name','project-root','scope','argv','task','profile-json'])$(id).oninput=()=>{$('start-approval').checked=false;controls();};
+ $('sync-profile').onclick=()=>{try{draft=collect();$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
+ $('apply-profile').onclick=()=>{try{applyProfile(JSON.parse($('profile-json').value));}catch(e){message(e.message);}};
+ $('profile-file').onchange=async()=>{try{applyProfile(await readJson($('profile-file').files[0],131072));}catch(e){message(e.message);}finally{$('profile-file').value='';}};
+ $('start').onclick=()=>action(async()=>{
+  const p=collect(),task=$('task').value.trim();if(!task||!$('start-approval').checked)throw Error('Task and approval required.');
+  if(p.verification.mode!=='trusted_project'||p.security.require_network_denial!==false)throw Error('Choose a supported trusted-project policy explicitly.');
+  if(!window.confirm('Authorize execution with your OS permissions? No sandbox.\n\n'+pretty(p)))throw Error('Start cancelled.');
+  const s=await api('/sessions',{profile:p,task,approve_trusted:true});$('create').hidden=true;busy=false;await select(s.session_id);busy=true;
+ });
+ $('generate').onclick=()=>action(async()=>{const id=selected;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value)});if(id===selected)$('prompt-output').value=response.prompt;});
+ async function copy(text){if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
+ $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
+ $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));
+ $('envelope').onchange=invalidate;$('patch').onchange=invalidate;
+ $('preview-patch').onclick=()=>action(async()=>{
+  invalidate();const envelope=await readJson($('envelope').files[0],262144);const file=$('patch').files[0];
+  if(!envelope||envelope.session_id!==selected||envelope.task_id!==state.task_id||envelope.iteration!==state.iteration+1||envelope.base_commit!==state.last_accepted_commit)throw Error('Response does not match the current session, iteration or checkpoint.');
+  let bytes=null,preview='';
+  if(envelope.artifact_type==='none'){if(file||envelope.decision!=='DONE')throw Error('No-patch response must be DONE without a patch.');}
+  else{if(envelope.artifact_type!=='unified_diff'||!file||file.name!==envelope.artifact_reference||file.size>profile.profile.execution.max_patch_bytes)throw Error('Select the matching patch within the profile size limit.');bytes=new Uint8Array(await file.arrayBuffer());preview=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
+  reviewed={envelope,bytes,session:selected,digest:profile.digest,revision:state.revision};
+  $('patch-preview').textContent=pretty(envelope)+'\n\n'+preview;
+ });
+ function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
+ $('submit').onclick=()=>action(async()=>{
+  if(!reviewed||reviewed.session!==selected||reviewed.revision!==state.revision||reviewed.digest!==profile.digest||!$('submit-approval').checked)throw Error('Review the current response and approval again.');
+  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest});renderState(result.state);$('feedback-output').textContent=pretty(result.feedback);$('envelope').value='';$('patch').value='';
+ });
+ $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');$('feedback-output').textContent=pretty(await api('/sessions/'+selected+'/feedback/'+i));});
+ $('inspect').onclick=()=>action(async()=>{const result=await api('/sessions/'+selected+'/inspect');$('inspect-note').textContent=result.recovery_note+'\nBranch: '+result.expected_branch+'\nWorktree: '+result.expected_worktree;const parent=$('events');parent.replaceChildren();for(const event of [...result.events].reverse()){const node=document.createElement('div');node.className='event';node.textContent=event.new_state+' · '+event.outcome;const small=document.createElement('small');small.textContent=event.created_at+' · revision '+event.revision;node.append(small);parent.append(node);}});
+ document.querySelectorAll('[data-control]').forEach(btn=>btn.onclick=()=>action(async()=>{const name=btn.dataset.control;if(['release','cancel'].includes(name)&&!window.confirm(name==='release'?'Remove only the clean managed worktree? Checkpoint branch is retained.':'Cancel this waiting or paused session?'))throw Error('Cancelled locally.');const result=await api('/sessions/'+selected+'/control/'+name,name==='release'?{confirm:true}:{});if(name!=='release')renderState(result);else $('inspect-note').textContent='Released worktree; retained '+result.retained_branch;invalidate();}));
+ fillProfile();controls();
+ if(!token){$('connection').textContent='Open the private terminal launch URL';message('No local access token.');return;}
+ refresh();setInterval(refresh,2000);
+})();

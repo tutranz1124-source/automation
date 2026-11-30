@@ -1,0 +1,7 @@
+# P5-B — interactive workbench
+
+The local UI replaces the P5-A JSON bootstrap. It uses packaged static HTML/CSS/JavaScript and the existing token-protected same-origin API. No external frontend libraries, network calls to AI providers, automatic upload or token persistence. The private launch URL must be reopened after browser refresh. User/provider text is rendered via textContent or form values, not HTML injection.
+
+A session list, task creation, editable profile fields and advanced JSON import, frozen profile review, optional source selection, prompt preview/copy, response envelope and patch-file review, explicit per-submit approval, feedback and history are provided. Patch preview retains exact file bytes for submission; server validation and Git checks remain authoritative. Polling reads session state every two seconds. Controls follow the state machine and are disabled during local operations. Closing a tab does not cancel an active execution. Recovery inspection is not automatic repair.
+
+Profile defaults remain blocked. Trusted-project execution requires an explicit policy selection and user approval; no unsupported isolation policy is silently downgraded. Native Windows executables are required for verification. No persisted project catalog, folder picker, background job queue, active cancellation or raw log browser is included. Existing sessions retain their frozen project settings. Source selection is limited by the existing bridge. The UI is experimental; browser, Windows and full runtime verification are release gates.

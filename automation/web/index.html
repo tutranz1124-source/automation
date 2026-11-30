@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Automation Workbench</title><link rel="stylesheet" href="/workbench.css"><script src="/bootstrap.js" defer></script></head>
+<body>
+<header class="top"><div><strong>Automation Workbench</strong><span class="sub">Local AI workflow</span></div><span id="connection" role="status">Connecting…</span></header>
+<main id="app">
+<aside class="sidebar"><div class="heading"><h2>Sessions</h2><button id="refresh" class="quiet">Refresh</button></div>
+<button id="new-session" class="primary">+ New task</button><div id="sessions" class="session-list"></div></aside>
+<section class="workspace">
+<div id="message" role="status" aria-live="polite"></div>
+<section id="create" class="panel" hidden>
+<h1>Start a task</h1><p class="muted">Use a disposable, clean Git repository for initial testing.</p>
+<div class="fields"><label>Project name<input id="project-name" maxlength="100" placeholder="My project"></label><label>Local repository path<input id="project-root" placeholder="C:/Projects/example"></label></div>
+<label>Task<textarea id="task" rows="4" maxlength="16000" placeholder="Describe the change and acceptance criteria"></textarea></label>
+<label>Allowed file paths (one per line)<textarea id="scope" rows="3">src/
+tests/</textarea></label>
+<label>Verification command (JSON argv, no shell)<input id="argv" value='["python","-m","pytest","-p","no:cacheprovider"]'></label>
+<details><summary>Advanced profile settings</summary><p class="muted">Edit the complete profile. Use Apply profile to update the visible fields, then review before starting.</p>
+<textarea id="profile-json" rows="13" spellcheck="false"></textarea><div class="actions"><button id="apply-profile">Apply profile</button><button id="sync-profile">Update JSON from fields</button><label class="file-label">Import JSON profile<input id="profile-file" type="file" accept=".json,application/json"></label></div></details>
+<label>Execution policy<select id="policy"><option value="blocked">Blocked (default)</option><option value="trusted_project">Trusted project (no sandbox)</option><option value="isolated">Isolated (unavailable)</option></select></label><div class="notice">Trusted-project mode runs approved commands with your OS permissions. No filesystem or network sandbox is available. The project and generated code must be trusted.</div>
+<label class="check"><input id="start-approval" type="checkbox">I reviewed the profile and authorize trusted-project execution.</label>
+<div class="actions"><button id="start" class="primary">Review & start</button><button id="close-create">Cancel</button></div>
+</section>
+<section id="empty" class="panel"><h1>Choose a session</h1><p class="muted">Start a new task or resume a previous session. Source files and logs stay local unless you explicitly share them.</p></section>
+<section id="detail" hidden>
+<div class="panel"><div class="heading"><div><span class="eyebrow">CURRENT SESSION</span><h1 id="session-title"></h1></div><span id="state" class="state"></span></div>
+<p id="session-task" class="task"></p>
+<div class="metrics"><div><span>Iteration</span><strong id="iteration">—</strong></div><div><span>Consecutive failures</span><strong id="failures">—</strong></div><div><span>Accepted checkpoint</span><strong id="checkpoint">—</strong></div></div>
+<progress id="progress" value="0" max="1"></progress><p id="state-help" class="muted"></p>
+<div class="actions"><button data-control="pause">Pause</button><button data-control="resume">Resume / inspect recovery</button><button data-control="cancel">Cancel session</button><button data-control="release">Release worktree</button></div>
+<details><summary>Review frozen profile</summary><pre id="frozen-profile"></pre></details></div>
+<div class="workflow">
+<section class="panel"><span class="eyebrow">STEP 1</span><h2>Prepare prompt</h2><label>Include source files (optional, one per line)<textarea id="include" rows="3" placeholder="src/example.py"></textarea></label><button id="generate" class="primary">Generate preview</button><textarea id="prompt-output" rows="8" readonly aria-label="Prompt preview" placeholder="Review the generated prompt before sharing."></textarea><button id="copy-prompt">Copy prompt</button></section>
+<section class="panel"><span class="eyebrow">STEP 2</span><h2>Import response</h2><label>Response JSON<input id="envelope" type="file" accept=".json,application/json"></label><label>Patch (omit for no-patch DONE)<input id="patch" type="file" accept=".patch,.diff,text/plain"></label><button id="preview-patch">Review response</button><pre id="patch-preview" class="preview">No response reviewed.</pre><label class="check"><input id="submit-approval" type="checkbox">I reviewed the response and authorize the frozen verification commands.</label><button id="submit" class="primary">Apply & verify</button></section>
+<section class="panel"><span class="eyebrow">STEP 3</span><h2>Feedback</h2><p class="muted">Metadata only. Raw logs are never shared automatically.</p><label>Iteration<input id="feedback-iteration" type="number" min="1" step="1"></label><div class="actions"><button id="load-feedback">View report</button><button id="copy-feedback">Copy feedback</button></div><pre id="feedback-output" class="preview">No report selected.</pre></section>
+</div>
+<section class="panel"><div class="heading"><h2>Activity</h2><button id="inspect">Inspect session</button></div><p id="inspect-note" class="muted"></p><div id="events"></div></section>
+</section>
+</section>
+</main><footer>Manual bridge · No automatic upload or merge · Experimental</footer>
+</body></html>

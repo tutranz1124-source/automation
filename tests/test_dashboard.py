@@ -79,3 +79,14 @@ def test_reject_remote_peer():
     app = create_app(SimpleNamespace(), token=TOKEN)
     with TestClient(app, base_url=ORIGIN, client=("192.0.2.1", 12345)) as c:
         assert c.get("/api/health", headers=AUTH).status_code == 403
+
+def test_ui_assets(client):
+    for path, kind in (("/bootstrap.js", "application/javascript"), ("/workbench.css", "text/css")):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert kind in response.headers["content-type"]
+        assert TOKEN not in response.text
+    page = client.get("/").text
+    for field in ("new-session", "start-approval", "submit-approval", "preview-patch", "feedback-output"):
+        assert f'id="{field}"' in page
+    assert client.get("/web/../dashboard.py").status_code == 404

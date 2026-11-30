@@ -143,31 +143,21 @@ def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI
 
     auth = [Depends(authorize)]
 
+    assets = Path(__file__).resolve().parent / "web"
+
     @app.get("/", response_class=HTMLResponse)
     async def home():
-        return """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Automation Workbench</title><script src="/bootstrap.js" defer></script></head>
-<body><main><h1>Automation Workbench</h1><p>Experimental local dashboard API.</p>
-<p id="status" role="status">Connecting…</p><pre id="sessions"></pre>
-<p>Use the CLI for task execution until the full dashboard is available.</p>
-</main></body></html>"""
+        return HTMLResponse((assets / "index.html").read_text(encoding="utf-8"))
 
     @app.get("/bootstrap.js")
     async def bootstrap():
         from fastapi.responses import Response
-        return Response("""'use strict';
-const fragment = new URLSearchParams(location.hash.slice(1));
-const token = fragment.get('token');
-history.replaceState(null, '', location.pathname);
-const status = document.getElementById('status');
-if (!token) { status.textContent = 'Open the private launch URL from your terminal.'; }
-else { fetch('/api/sessions', {headers: {Authorization: 'Bearer ' + token}})
- .then(r => {if (!r.ok) throw Error('Request rejected'); return r.json();})
- .then(rows => {status.textContent = 'Connected to local runtime';
- document.getElementById('sessions').textContent = JSON.stringify(rows, null, 2);})
- .catch(() => {status.textContent = 'Unable to connect. Reopen the launch URL.';}); }
-""", media_type="application/javascript")
+        return Response((assets / "bootstrap.js").read_bytes(), media_type="application/javascript")
+
+    @app.get("/workbench.css")
+    async def stylesheet():
+        from fastapi.responses import Response
+        return Response((assets / "workbench.css").read_bytes(), media_type="text/css")
 
     @app.get("/api/health", dependencies=auth)
     async def health():
@@ -186,7 +176,8 @@ else { fetch('/api/sessions', {headers: {Authorization: 'Bearer ' + token}})
     @app.get("/api/sessions/{session_id}/profile", dependencies=auth)
     async def profile(session_id: str):
         value = await _call(engine.store.get_profile, _session(session_id))
-        return {"profile": _dump(value), "digest": profile_digest(value)}
+        task = await _call(engine.store.get_task, _session(session_id))
+        return {"profile": _dump(value), "digest": profile_digest(value), "task": task}
 
     @app.get("/api/sessions/{session_id}/inspect", dependencies=auth)
     async def inspect(session_id: str):

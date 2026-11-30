@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: P5-A experimental manual CLI and local dashboard API; runtime and Windows integration tests not yet verified. No automatic browser/provider integration or full dashboard UI.**
+**Status: P5-B experimental manual CLI and interactive local dashboard; runtime and Windows integration tests not yet verified. No automatic provider integration.**
 
 ## Local setup (Windows)
 
@@ -19,9 +19,9 @@ Alternatively create a virtual environment and install with `python -m pip insta
 
 Runtime defaults to local application data (or XDG data directory on Unix). Override with `--runtime PATH` before the subcommand; use a dedicated private directory outside all target repositories.
 
-## Local dashboard (API preview)
+## Local dashboard
 
-Run `start.bat serve` after installing updated dependencies, then open the private URL printed in the terminal. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The preview lists sessions; continue using the CLI for interactive workflows until P5-B. See [P5-A backend](docs/P5A_DASHBOARD.md).
+Run `start.bat serve` after installing updated dependencies, then open the private URL printed in the terminal. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
 
 ## Experimental manual workflow
 
