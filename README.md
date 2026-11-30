@@ -35,6 +35,10 @@ The task form groups project, task, settings review and execution approval. A re
 
 In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
 
+### Review context and patches
+
+Suggested paths have individual selection controls and a source-byte budget. The selection is not added to the prompt until Use selected suggestions is clicked; existing paths require replacement confirmation. Patch preview shows the response's declared files, decision, summary and size alongside the complete expandable diff. The full diff opens on review, and apply authorization is disabled until a response is loaded. Preview does not replace authoritative apply-time validation and verification.
+
 ### Suggest source context
 
 Use Suggest files in a waiting session to rank committed file metadata by task words and previous changed paths. Suggestions are limited to 16 files and 64 KiB of source bytes and respect allowed/protected paths. Use suggested files explicitly to replace the source selection, then generate and review the prompt. This is a filename heuristic, not semantic analysis; binary/text validity is checked at prompt generation. No provider call is made.

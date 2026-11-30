@@ -13,6 +13,7 @@
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
  let recentProfiles=[], contextReview=null, handoffReview=null, ideReview=null;
+ const selectedSuggestions=new Set();
  let draftEdited=false, projectEdited=false, recentTicket=0, recentLoading=false, feedbackLoadedIteration=null, feedbackPendingIteration=null;
  let listKey="", feedbackTicket=0, lastPoll=0, profileJsonDirty=false, inspectedRevision=null, loadingProfile=null, profileLoadFailed=false, initialSelection=true, authExpired=false;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
@@ -63,11 +64,12 @@
   $('global-stop').disabled=!connected||!batchInfo.active||batchInfo.active.stop_requested;
   $('global-stop').textContent=batchInfo.active?.stop_requested?'Stop requested':'Stop active batch';
   $('suggest-context').disabled=!ready||!waiting||!profile||waitExpired();
-  $('use-suggestions').disabled=$('suggest-context').disabled||!contextReview||contextReview.files.length===0;
+  updateSuggestionControls($('suggest-context').disabled);
   $('generate').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual';
   $('preview-patch').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual'||!$('envelope').files.length;
   $('clear-response').disabled=!ready||!waiting||!profile||mode!=='manual';
-  $('submit').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual'||!reviewed||!$('submit-approval').checked;
+  $('submit-approval').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual'||!reviewed;
+  $('submit').disabled=$('submit-approval').disabled||!$('submit-approval').checked;
   $('feedback-iteration').disabled=!ready||!state||state.iteration<1;
   $('load-feedback').disabled=$('feedback-iteration').disabled;
   $('load-diagnostics').disabled=$('load-feedback').disabled;
@@ -101,7 +103,7 @@
    btn.hidden=!available;btn.disabled=!ready||!available;
    if(action==='resume')btn.textContent=paused?'Resume':waiting?'Check waiting state':'Check interrupted state';
   });
-  for(const id of ['envelope','patch','include','submit-approval','manual-format'])$(id).disabled=!ready||!waiting||!profile;
+  for(const id of ['envelope','patch','include','manual-format'])$(id).disabled=!ready||!waiting||!profile;
   for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
   $('patch').disabled=$('patch').disabled||$('manual-format').value==='bundle';
   $('copy-prompt').disabled=!ready||!waiting||waitExpired()||!$('prompt-output').value;
@@ -142,8 +144,37 @@
  }
  function clearIde(){ideReview=null;$('ide-output').textContent='No verified folder loaded.';controls();}
  function clearHandoff(){handoffReview=null;$('handoff-output').textContent='No export reviewed.';controls();}
- function clearSuggestions(){contextReview=null;$('context-suggestions').hidden=true;$('context-suggestions').textContent='';$('context-hint').textContent='Suggestions use committed file metadata only. Review before adding files to a prompt.';controls();}
- function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';controls();}
+ function chosenSuggestions(){return contextReview?contextReview.files.filter(f=>selectedSuggestions.has(f.path)):[];}
+ function updateSuggestionControls(disabled){
+  const chosen=chosenSuggestions(),total=chosen.reduce((n,f)=>n+f.bytes,0);
+  const count=contextReview?.files.length||0;
+  $('use-suggestions').disabled=disabled||!chosen.length||chosen.length>contextReview.max_files||total>contextReview.max_bytes;
+  $('select-suggestions').disabled=disabled||!count||chosen.length===count;
+  $('deselect-suggestions').disabled=disabled||!chosen.length;
+  $('suggestion-budget').textContent=contextReview?chosen.length+' / '+contextReview.max_files+' files · '+total.toLocaleString()+' / '+contextReview.max_bytes.toLocaleString()+' source bytes':'';
+  for(const input of $('suggestion-list').querySelectorAll('input[type=checkbox]')){input.disabled=disabled;input.checked=selectedSuggestions.has(input.value);}
+ }
+ function renderSuggestions(){
+  const list=$('suggestion-list');list.replaceChildren();
+  for(const file of contextReview.files){
+   const label=document.createElement('label');label.className='suggestion-row';
+   const input=document.createElement('input');input.type='checkbox';input.value=file.path;input.checked=selectedSuggestions.has(file.path);
+   const body=document.createElement('span');const name=document.createElement('strong');name.textContent=file.path;
+   const reason=document.createElement('small');reason.textContent=file.bytes.toLocaleString()+' bytes · '+file.reasons.join('; ');body.append(name,reason);label.append(input,body);list.append(label);
+   input.onchange=()=>{if(input.disabled||!contextReview)return;if(input.checked)selectedSuggestions.add(file.path);else selectedSuggestions.delete(file.path);controls();};
+  }
+  if(!contextReview.files.length)list.textContent='No matching files. Enter source paths manually.';
+  controls();
+ }
+ function clearSuggestions(){contextReview=null;selectedSuggestions.clear();$('context-suggestions').hidden=true;$('suggestion-list').replaceChildren();$('suggestion-budget').textContent='';$('context-hint').textContent='Suggestions use committed file metadata only. Review before adding files to a prompt.';controls();}
+ function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';$('patch-summary').textContent='No response reviewed.';$('patch-details').open=false;$('patch-details').hidden=true;$('patch-files').replaceChildren();$('patch-files').hidden=true;controls();}
+ function renderPatchSummary(envelope,bytes,preview){
+  const size=bytes?.length||0;
+  $('patch-summary').textContent=envelope.decision+' · '+envelope.expected_files.length+' declared files · '+size.toLocaleString()+' patch bytes. '+envelope.summary+' '+(bytes?'Final validation and verification occur when applied.':'No patch: local verification only.');
+  const files=$('patch-files');files.replaceChildren();files.hidden=!envelope.expected_files.length;
+  if(envelope.expected_files.length){const label=document.createElement('strong');label.textContent='Declared changed files';files.append(label);const list=document.createElement('ul');for(const path of envelope.expected_files){const row=document.createElement('li');row.textContent=path;list.append(row);}files.append(list);}
+  $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');$('patch-details').hidden=false;$('patch-details').open=true;
+ }
  function invalidateBatch(){
   batchReview=null;$('batch-prompt').value='';$('batch-provider-approval').checked=false;$('batch-trusted-approval').checked=false;controls();
  }
@@ -362,15 +393,19 @@
   const result=await api('/sessions/'+id+'/context/suggest',{});
   if(id!==selected||revision!==state.revision||result.revision!==revision||result.profile_digest!==profile.digest||result.base_commit!==state.last_accepted_commit)throw Error('Session changed; suggest again.');
   contextReview={...result,id};
-  $('context-suggestions').textContent=result.files.map(f=>f.path+' ('+f.bytes+' bytes) — '+f.reasons.join('; ')).join('\n')||'No matching files. Select context manually.';
+  selectedSuggestions.clear();for(const file of result.files)selectedSuggestions.add(file.path);
+  renderSuggestions();
   $('context-suggestions').hidden=false;
   $('context-hint').textContent=result.files.length+' files · '+result.total_bytes+' / '+result.max_bytes+' source bytes. Filename-based suggestions; text validity is checked during prompt generation.';
   return 'Review suggested paths before using them.';
  });
+ $('select-suggestions').onclick=()=>{if($('select-suggestions').disabled||!contextReview)return;for(const file of contextReview.files)selectedSuggestions.add(file.path);controls();};
+ $('deselect-suggestions').onclick=()=>{if($('deselect-suggestions').disabled)return;selectedSuggestions.clear();controls();};
  $('use-suggestions').onclick=()=>{
-  const r=contextReview;if(!r||!state||r.id!==selected||r.revision!==state.revision||r.profile_digest!==profile?.digest||r.base_commit!==state.last_accepted_commit)return;
+  const r=contextReview;if($('use-suggestions').disabled||!r||!state||r.id!==selected||r.revision!==state.revision||r.profile_digest!==profile?.digest||r.base_commit!==state.last_accepted_commit)return;
+  const chosen=chosenSuggestions();if(!chosen.length||chosen.length>r.max_files||chosen.reduce((n,f)=>n+f.bytes,0)>r.max_bytes)return;
   if($('include').value.trim()&&!window.confirm('Replace the current source selection with these suggestions?'))return;
-  $('include').value=r.files.map(f=>f.path).join('\n');$('include').dispatchEvent(new Event('input'));message('Suggested files selected locally. Generate and review the prompt before sharing.');
+  $('include').value=chosen.map(f=>f.path).join('\n');$('include').dispatchEvent(new Event('input'));message('Suggested files selected locally. Generate and review the prompt before sharing.');
  };
  $('generate').onclick=()=>action(async()=>{$('prompt-output').value='';controls();const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle',diagnostic_note:$('manual-note').value,compact:$('compact-prompt').checked});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;return 'Prompt ready. Review and copy it, then import the response.';});
  for(const id of ['include','manual-note','compact-prompt'])$(id).addEventListener('input',()=>{$('prompt-output').value='';controls();});
@@ -398,7 +433,7 @@
   if(bytes&&(bytes.length>profile.profile.execution.max_patch_bytes||!preview.startsWith('diff --git ')||preview.includes('\r')||preview.includes('\0')||!preview.endsWith('\n')))throw Error('Patch must be a Git-style UTF-8 LF diff within the size limit.');
   if(selected!==session||state.revision!==revision||result.revision!==revision||result.profile_digest!==profile.digest||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
   reviewed={envelope,bytes,session,digest:profile.digest,revision};
-  $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');return 'Response reviewed. Check the approval before applying.';
+  renderPatchSummary(envelope,bytes,preview);return 'Response loaded. Review the full diff and authorize verification before applying.';
  });
  function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
  function submissionMessage(result){
