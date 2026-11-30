@@ -163,6 +163,8 @@ def test_simplified_workflow_markup(client):
     assert ids["activity-details"][0] == "details"
     assert ids["attempt-details"][0] == "details"
     assert "reuse-profile" in ids
+    assert "hidden" in ids["retry-session"][1]
+    assert "hidden" in ids["waiting-hint"][1]
     for approval in ("start-approval", "submit-approval",
                      "batch-provider-approval", "batch-trusted-approval"):
         assert "checked" not in ids[approval][1]
