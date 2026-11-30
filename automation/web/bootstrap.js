@@ -57,6 +57,8 @@
   $('clear-response').disabled=!ready||!waiting||!profile||mode!=='manual';
   $('submit').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual'||!reviewed||!$('submit-approval').checked;
   $('load-feedback').disabled=!ready||!state||state.iteration<1;
+  $('load-diagnostics').disabled=$('load-feedback').disabled;
+  $('manual-note').disabled=!ready||!waiting||!profile;
   $('inspect').disabled=!ready||!state;
   const recoverable=state?.state==='RECOVERY_REQUIRED';
   const inspected=recoverable&&inspectedRevision===state.revision;
@@ -94,7 +96,7 @@
   invalidate();invalidateBatch();$('prompt-output').value='';controls();
  }
  function clearContext(){
-  feedbackTicket++;clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
+  feedbackTicket++;$('manual-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';$('diagnostic-details').open=false;clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
   $('batch-note').value='';$('batch-calls').value='1';invalidateBatch();
   invalidate();$('manual-format').value='separate';updateManualFormat();$('include').value='';$('prompt-output').value='';
   $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
@@ -167,7 +169,7 @@
   $('waiting-hint').textContent=state?.state==='PAUSED'?'Paused: resume when you are ready.':remaining===null?'':remaining===0?'Provider waiting window elapsed. Refresh or use Resume to let the engine determine the session outcome.':`Provider waiting window: ${Math.floor(remaining/60)}m ${remaining%60}s. Pause before leaving this task; closing the tab does not pause it.`;
  }
  function renderState(value){
-  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;invalidate();invalidateBatch();$('prompt-output').value='';}
+  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){$('manual-note').value='';$('batch-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;invalidate();invalidateBatch();$('prompt-output').value='';}
   $('state').textContent=value.state.replaceAll('_',' ');$('state').dataset.tone=['FAILED','RECOVERY_REQUIRED','CANCELLED'].includes(value.state)?'warn':'normal';
   $('iteration').textContent=value.iteration+(profile?' / '+profile.profile.execution.max_iterations:'');$('failures').textContent=value.consecutive_failures;
   $('checkpoint').textContent=value.last_accepted_commit.slice(0,9);$('checkpoint').title=value.last_accepted_commit;
@@ -266,8 +268,8 @@
   if($('include').value.trim()&&!window.confirm('Replace the current source selection with these suggestions?'))return;
   $('include').value=r.files.map(f=>f.path).join('\n');$('include').dispatchEvent(new Event('input'));message('Suggested files selected locally. Generate and review the prompt before sharing.');
  };
- $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle'});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
- $('include').addEventListener('input',()=>{$('prompt-output').value='';controls();});
+ $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle',diagnostic_note:$('manual-note').value});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
+ for(const id of ['include','manual-note'])$(id).addEventListener('input',()=>{$('prompt-output').value='';controls();});
  async function copy(text){if(authExpired)throw Error('Reopen the private launch URL.');if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
  $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
  $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));
@@ -306,6 +308,18 @@
  $('submit').onclick=()=>action(async()=>{
   if(!reviewed||reviewed.session!==selected||reviewed.revision!==state.revision||reviewed.digest!==profile.digest||!$('submit-approval').checked)throw Error('Review the current response and approval again.');
   const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;$('feedback-output').textContent=pretty(result.feedback);}$('envelope').value='';$('patch').value='';return submissionMessage(result);
+ });
+ $('feedback-iteration').oninput=()=>{$('diagnostic-output').textContent='No diagnostics loaded.';};
+ $('load-diagnostics').onclick=()=>action(async()=>{
+  const i=Number($('feedback-iteration').value),id=selected,revision=state.revision;
+  if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');
+  $('diagnostic-output').textContent='Loading local diagnostics…';
+  try{
+   const result=await api('/sessions/'+id+'/diagnostics/'+i);
+   if(id!==selected||revision!==state.revision||result.revision!==revision||result.iteration!==i||Number($('feedback-iteration').value)!==i)throw Error('Session or iteration changed; inspect again.');
+   $('diagnostic-output').textContent=pretty(result);
+   return 'Local diagnostics loaded. Review privately; write only safe details into the diagnostic note.';
+  }catch(e){$('diagnostic-output').textContent='No diagnostics loaded.';throw e;}
  });
  $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');const ticket=++feedbackTicket,id=selected;const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent=pretty(result);});
  for(const id of ['include','batch-note','batch-calls'])$(id).addEventListener('input',invalidateBatch);

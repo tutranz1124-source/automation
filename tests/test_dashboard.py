@@ -309,7 +309,7 @@ def test_prompt_returns_snapshot_binding(monkeypatch):
     session = "a"*32
     snapshot = SimpleNamespace(revision=4, profile_digest="b"*64)
     monkeypatch.setattr(dashboard, "prepare_prompt_snapshot",
-                        lambda engine, session, include, bundle=False: (snapshot, "fixture"))
+                        lambda engine, session, include, bundle=False, diagnostic_note="": (snapshot, "fixture"))
     with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
                     client=("127.0.0.1", 12345)) as c:
         result = c.post(f"/api/sessions/{session}/prompt", headers=WRITE, json={"include":[]})
@@ -342,3 +342,14 @@ def test_context_suggestion_endpoint_auth_and_origin(monkeypatch):
         assert c.post(url, headers=AUTH, json={}).status_code == 403
         assert c.post(url, headers={"Origin":ORIGIN}, json={}).status_code == 401
         assert c.post(url, headers=WRITE, json={"unexpected":True}).status_code == 422
+
+
+def test_local_diagnostics_requires_token(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "local_diagnostics", lambda engine, session, iteration: {"iteration": iteration})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/diagnostics/1"
+        assert c.get(url).status_code == 401
+        assert c.get(url, headers=AUTH).json() == {"iteration":1}
+        assert c.get(url, headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403

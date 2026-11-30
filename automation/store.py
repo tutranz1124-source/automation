@@ -277,6 +277,18 @@ class StateStore:
             raise StateConflict("Stored event identity mismatch")
         return state
 
+    def iteration_evidence(self, session_id: str, iteration: int) -> dict:
+        import json
+        with self.connection() as db:
+            rows = db.execute("""SELECT operation_id,evidence_json FROM verification_evidence
+                WHERE session_id=? AND iteration=? LIMIT 2""", (session_id, iteration)).fetchall()
+        if len(rows) != 1:
+            raise StateConflict("Unique verification evidence required")
+        evidence = json.loads(rows[0]["evidence_json"])
+        if evidence.get("operation_id") != rows[0]["operation_id"]:
+            raise StateConflict("Verification operation mismatch")
+        return evidence
+
     def get_evidence(self, state: RunState) -> dict:
         import json
         if state.state != "VERIFYING" or not state.pending_operation_id:

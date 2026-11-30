@@ -146,3 +146,26 @@ def test_context_ranking_scope_budget_and_order():
     assert rank_tree(raw, "unrelated task", [], ["src/"], ["*secret*"]) == ([], 0)
     with pytest.raises(ValueError):
         rank_tree(raw[:-1], "import", [], ["src/"], [])
+
+
+def test_local_diagnostic_classification_and_reviewed_note(controller):
+    from automation.local_diagnostics import classify_log, local_diagnostics
+    from automation.manual_bridge import prepare_prompt_snapshot
+    assert classify_log(b"AssertionError: PRIVATE", "fail") == ["assertion"]
+    assert classify_log(b"ModuleNotFoundError: PRIVATE", "fail") == ["missing_dependency"]
+    assert classify_log(b"anything", "timeout") == ["timeout"]
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    envelope, data = response(state, "original", "bad", "CONTINUE")
+    state, report = engine.submit(state.session_id, envelope, data,
+                                  engine.approve(state.session_id, confirmed=True))
+    assert report.verification_status == "fail"
+    result = local_diagnostics(engine, state.session_id, 1)
+    assert result["iteration"] == 1
+    assert result["checks"]
+    _, plain = prepare_prompt_snapshot(engine, state.session_id)
+    assert "operator_reviewed_diagnostic" not in plain
+    _, noted = prepare_prompt_snapshot(engine, state.session_id, diagnostic_note="Reviewed failure")
+    assert json.loads(noted.split("\n\n", 1)[1])["operator_reviewed_diagnostic"] == "Reviewed failure"
+    with pytest.raises(ValueError):
+        prepare_prompt_snapshot(engine, state.session_id, diagnostic_note="x"*2001)

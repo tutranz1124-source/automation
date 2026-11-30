@@ -30,6 +30,7 @@ from .patches import parse_patch, validate_scope
 from .batch_control import BatchController
 from .diagnostics import diagnose_error
 from .context_suggestions import suggest_context
+from .local_diagnostics import local_diagnostics
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -48,6 +49,7 @@ class PromptRequest(Contract):
 
 class ManualPromptRequest(PromptRequest):
     bundle: bool = False
+    diagnostic_note: Annotated[str, Field(max_length=2000)] = ""
 
 
 class SubmitRequest(Contract):
@@ -256,6 +258,10 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         report = await _call(engine.store.get_report, _session(session_id), iteration)
         return json.loads(provider_feedback(report))
 
+    @app.get("/api/sessions/{session_id}/diagnostics/{iteration}", dependencies=auth)
+    async def diagnostics(session_id: str, iteration: int):
+        return await _call(local_diagnostics, engine, _session(session_id), iteration)
+
     @app.get("/api/profiles/recent", dependencies=auth)
     async def recent_profiles():
         return await _call(engine.store.recent_project_profiles)
@@ -290,7 +296,7 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
     async def prompt(session_id: str, request: Request):
         body = await _body(request, ManualPromptRequest, 32 * 1024)
         state, text = await _call(prepare_prompt_snapshot, engine, _session(session_id),
-                                  body.include, bundle=body.bundle)
+                                  body.include, bundle=body.bundle, diagnostic_note=body.diagnostic_note)
         return {"prompt": text, "revision": state.revision,
                 "profile_digest": state.profile_digest}
 

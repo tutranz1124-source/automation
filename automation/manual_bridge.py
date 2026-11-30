@@ -96,9 +96,13 @@ def collect_context(engine, session_id: str, include: list[str] | None = None):
 
 
 def prepare_prompt_snapshot(engine, session_id: str, include: list[str] | None = None,
-                            *, bundle: bool = False) -> tuple:
+                            *, bundle: bool = False, diagnostic_note: str = "") -> tuple:
     """Return the revision-bound state and local prompt from one context snapshot."""
+    if not isinstance(diagnostic_note, str) or len(diagnostic_note) > 2000 or "\x00" in diagnostic_note:
+        raise ValueError("Invalid reviewed diagnostic note")
     state, request = collect_context(engine, session_id, include)
+    if diagnostic_note:
+        request["operator_reviewed_diagnostic"] = diagnostic_note
     if bundle:
         request["response_template"] = {
             "envelope": request["response_template"],
