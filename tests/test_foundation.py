@@ -173,3 +173,36 @@ def test_cli_safe_error_category(tmp_path, caplog):
         assert main(["validate-profile", str(tmp_path / "PRIVATE-missing.yaml")]) == 1
     assert "[LOCAL_IO_ERROR]" in caplog.text
     assert "PRIVATE-missing.yaml" not in caplog.text
+
+
+def test_recent_projects_reuse_latest_settings_without_mutating_history(session, profile):
+    store, state = session
+    raw = profile.model_dump()
+    raw["project"]["name"] = "Latest name"
+    raw["verification"]["mode"] = "trusted_project"
+    raw["security"]["require_network_denial"] = False
+    latest = ProjectProfile.model_validate(raw)
+    new = state.model_copy(update={"session_id": "session2", "task_id": "task2",
+                                   "worktree_id": "worktree2",
+                                   "profile_digest": profile_digest(latest)})
+    store.create(new, latest, task_text="PRIVATE task")
+    rows = store.recent_project_profiles()
+    assert rows == [{"session_id": "session2", "name": "Latest name",
+                     "root": latest.project.root, "digest": profile_digest(latest)}]
+    reused = store.reusable_profile(new.session_id)
+    assert reused["source_digest"] == profile_digest(latest)
+    safe = ProjectProfile.model_validate(reused["profile"])
+    assert safe.verification.mode == "blocked"
+    assert safe.security.require_network_denial
+    assert safe.verification.commands == latest.verification.commands
+    assert safe.project == latest.project
+    assert store.get_profile(new.session_id) == latest
+    assert store.get_task(new.session_id) == "PRIVATE task"
+
+
+def test_recent_projects_reject_corrupt_binding(session):
+    store, state = session
+    with store.connection(write=True) as db:
+        db.execute("UPDATE sessions SET revision=revision+1 WHERE session_id=?", (state.session_id,))
+    with pytest.raises(StateConflict):
+        store.recent_project_profiles()

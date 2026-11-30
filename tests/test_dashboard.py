@@ -309,9 +309,81 @@ def test_prompt_returns_snapshot_binding(monkeypatch):
     session = "a"*32
     snapshot = SimpleNamespace(revision=4, profile_digest="b"*64)
     monkeypatch.setattr(dashboard, "prepare_prompt_snapshot",
-                        lambda engine, session, include, bundle=False: (snapshot, "fixture"))
+                        lambda engine, session, include, bundle=False, diagnostic_note="", compact=False: (snapshot, "fixture"))
     with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
                     client=("127.0.0.1", 12345)) as c:
         result = c.post(f"/api/sessions/{session}/prompt", headers=WRITE, json={"include":[]})
         assert result.status_code == 200
         assert result.json() == {"prompt":"fixture", "revision":4, "profile_digest":"b"*64}
+
+
+def test_recent_project_profiles_require_auth_and_return_only_settings():
+    session = "a"*32
+    row = {"session_id": session, "name": "Example", "root": "C:/Example", "digest": "b"*64}
+    settings = {"profile": {"verification": {"mode":"blocked"}}, "source_digest":"b"*64}
+    engine = SimpleNamespace(store=SimpleNamespace(recent_project_profiles=lambda: [row],
+                             reusable_profile=lambda s: settings))
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        assert c.get("/api/profiles/recent").status_code == 401
+        assert c.get("/api/profiles/recent/"+session).status_code == 401
+        assert c.get("/api/profiles/recent", headers=AUTH).json() == [row]
+        assert c.get("/api/profiles/recent/"+session, headers=AUTH).json() == settings
+        assert c.get("/api/profiles/recent/not-a-session", headers=AUTH).status_code == 404
+
+
+def test_context_suggestion_endpoint_auth_and_origin(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "suggest_context", lambda engine, session: {"files":[]})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/context/suggest"
+        assert c.post(url, headers=WRITE, json={}).json() == {"files":[]}
+        assert c.post(url, headers=AUTH, json={}).status_code == 403
+        assert c.post(url, headers={"Origin":ORIGIN}, json={}).status_code == 401
+        assert c.post(url, headers=WRITE, json={"unexpected":True}).status_code == 422
+
+
+def test_local_diagnostics_requires_token(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "local_diagnostics", lambda engine, session, iteration: {"iteration": iteration})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/diagnostics/1"
+        assert c.get(url).status_code == 401
+        assert c.get(url, headers=AUTH).json() == {"iteration":1}
+        assert c.get(url, headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403
+
+
+def test_handoff_endpoint_requires_local_token(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "export_handoff", lambda engine, session: {"session_id":session,"patch":"fixture"})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/handoff"
+        assert c.get(url).status_code == 401
+        result = c.get(url, headers=AUTH)
+        assert result.json() == {"session_id":"a"*32,"patch":"fixture"}
+        assert result.headers["Cache-Control"] == "no-store"
+
+
+def test_ide_location_requires_local_token(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "workspace_location", lambda engine, session: {"session_id":session})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/workspace-location"
+        assert c.get(url).status_code == 401
+        assert c.get(url, headers=AUTH).json() == {"session_id":"a"*32}
+        assert c.get(url, headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403
+
+
+def test_storage_inventory_endpoint_is_private(monkeypatch, tmp_path):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "storage_inventory", lambda root: {"total_bytes": 10})
+    engine = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "state.sqlite3"))
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        assert c.get("/api/storage").status_code == 401
+        assert c.get("/api/storage", headers=AUTH).json() == {"total_bytes":10}
+        assert c.get("/api/storage", headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403

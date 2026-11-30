@@ -127,17 +127,53 @@ class StateStore:
             raise StateConflict("Stored session identity or revision mismatch")
         return state
 
-    def get_profile(self, session_id: str) -> ProjectProfile:
-        with self.connection() as db:
-            row = db.execute("SELECT revision,profile_json,state_json FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-        if row is None:
-            raise KeyError(session_id)
+    @staticmethod
+    def _bound_profile(row, session_id: str) -> ProjectProfile:
         profile = ProjectProfile.model_validate_json(row["profile_json"])
         state = RunState.model_validate_json(row["state_json"])
         if (state.session_id != session_id or state.revision != row["revision"]
                 or state.profile_digest != profile_digest(profile)):
             raise StateConflict("Stored profile or session binding mismatch")
         return profile
+
+    def get_profile(self, session_id: str) -> ProjectProfile:
+        with self.connection() as db:
+            row = db.execute("SELECT revision,profile_json,state_json FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+        if row is None:
+            raise KeyError(session_id)
+        return self._bound_profile(row, session_id)
+
+    def recent_project_profiles(self) -> list[dict]:
+        """Latest profile per exact stored root, from at most 100 recent sessions.
+
+        Read-only history, not a separate mutable profile catalog. No task text,
+        raw logs or approval state is returned.
+        """
+        with self.connection() as db:
+            rows = db.execute("""SELECT session_id,revision,profile_json,state_json
+                FROM sessions ORDER BY rowid DESC LIMIT 100""").fetchall()
+        seen = set()
+        result = []
+        for row in rows:
+            session_id = row["session_id"]
+            profile = self._bound_profile(row, session_id)
+            root = profile.project.root
+            if root in seen:
+                continue
+            seen.add(root)
+            result.append({"session_id": session_id, "name": profile.project.name,
+                           "root": root, "digest": profile_digest(profile)})
+            if len(result) == 20:
+                break
+        return result
+
+    def reusable_profile(self, session_id: str) -> dict:
+        source = self.get_profile(session_id)
+        raw = source.model_dump()
+        raw["verification"]["mode"] = "blocked"
+        raw["security"]["require_network_denial"] = True
+        safe = ProjectProfile.model_validate(raw)
+        return {"profile": safe.model_dump(mode="json"), "source_digest": profile_digest(source)}
 
     def save(self, state: RunState, *, expected_revision: int, outcome: str,
              report: VerificationReport | None = None) -> RunState:
@@ -240,6 +276,18 @@ class StateStore:
         if state.session_id != session_id or state.revision != revision:
             raise StateConflict("Stored event identity mismatch")
         return state
+
+    def iteration_evidence(self, session_id: str, iteration: int) -> dict:
+        import json
+        with self.connection() as db:
+            rows = db.execute("""SELECT operation_id,evidence_json FROM verification_evidence
+                WHERE session_id=? AND iteration=? LIMIT 2""", (session_id, iteration)).fetchall()
+        if len(rows) != 1:
+            raise StateConflict("Unique verification evidence required")
+        evidence = json.loads(rows[0]["evidence_json"])
+        if evidence.get("operation_id") != rows[0]["operation_id"]:
+            raise StateConflict("Verification operation mismatch")
+        return evidence
 
     def get_evidence(self, state: RunState) -> dict:
         import json

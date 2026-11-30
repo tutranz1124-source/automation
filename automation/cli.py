@@ -32,6 +32,7 @@ def main(argv=None) -> int:
     parser.add_argument("--runtime", type=Path, default=None)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
+    sub.add_parser("storage", help="Inspect existing runtime sizes without modifying files")
     demo = sub.add_parser("demo", help="Run offline disposable three-iteration acceptance fixture")
     demo.add_argument("--keep", action="store_true", help="Retain successful fixture for inspection")
     doctor = sub.add_parser("doctor", help="Check local dependencies and optional disposable runner probe")
@@ -121,6 +122,10 @@ def main(argv=None) -> int:
             profile = load_profile(args.profile)
             print(json.dumps({"valid": True, "profile_digest": profile_digest(profile),
                               "execution_available": False}))
+            return 0
+        if args.command == "storage":
+            from .storage import storage_inventory
+            _json(storage_inventory(args.runtime or default_runtime()))
             return 0
         runtime = Runtime.initialize(args.runtime or default_runtime())
         store = StateStore(runtime.database)

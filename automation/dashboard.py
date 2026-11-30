@@ -29,6 +29,11 @@ from .providers import StructuredJSONCodec, MAX_BUNDLE_BYTES, _assert_binding
 from .patches import parse_patch, validate_scope
 from .batch_control import BatchController
 from .diagnostics import diagnose_error
+from .context_suggestions import suggest_context
+from .local_diagnostics import local_diagnostics
+from .handoff import export_handoff
+from .ide import workspace_location
+from .storage import storage_inventory
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -47,6 +52,8 @@ class PromptRequest(Contract):
 
 class ManualPromptRequest(PromptRequest):
     bundle: bool = False
+    compact: bool = False
+    diagnostic_note: Annotated[str, Field(max_length=2000)] = ""
 
 
 class SubmitRequest(Contract):
@@ -223,6 +230,10 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         body = await _body(request, StopRequest, 1024)
         return await _call(batches.stop, _session(session_id), body.job_id)
 
+    @app.get("/api/storage", dependencies=auth)
+    async def storage():
+        return await _call(storage_inventory, engine.store.path.parent)
+
     @app.get("/api/sessions", dependencies=auth)
     async def sessions(limit: int = 100):
         rows = await _call(engine.store.list_sessions, limit=limit)
@@ -255,6 +266,26 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         report = await _call(engine.store.get_report, _session(session_id), iteration)
         return json.loads(provider_feedback(report))
 
+    @app.get("/api/sessions/{session_id}/workspace-location", dependencies=auth)
+    async def ide_location(session_id: str):
+        return await _call(workspace_location, engine, _session(session_id))
+
+    @app.get("/api/sessions/{session_id}/handoff", dependencies=auth)
+    async def handoff(session_id: str):
+        return await _call(export_handoff, engine, _session(session_id))
+
+    @app.get("/api/sessions/{session_id}/diagnostics/{iteration}", dependencies=auth)
+    async def diagnostics(session_id: str, iteration: int):
+        return await _call(local_diagnostics, engine, _session(session_id), iteration)
+
+    @app.get("/api/profiles/recent", dependencies=auth)
+    async def recent_profiles():
+        return await _call(engine.store.recent_project_profiles)
+
+    @app.get("/api/profiles/recent/{session_id}", dependencies=auth)
+    async def reusable_profile(session_id: str):
+        return await _call(engine.store.reusable_profile, _session(session_id))
+
     @app.post("/api/profile/validate", dependencies=auth)
     async def validate_profile(request: Request):
         # Parse the original JSON bytes, including duplicate-key rejection.
@@ -272,11 +303,17 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         state = await _call(engine.start, body.profile, confirmed=True, task_text=body.task)
         return _dump(state)
 
+    @app.post("/api/sessions/{session_id}/context/suggest", dependencies=auth)
+    async def context_suggestions(session_id: str, request: Request):
+        await _body(request, Contract, 1024)
+        return await _call(suggest_context, engine, _session(session_id))
+
     @app.post("/api/sessions/{session_id}/prompt", dependencies=auth)
     async def prompt(session_id: str, request: Request):
         body = await _body(request, ManualPromptRequest, 32 * 1024)
         state, text = await _call(prepare_prompt_snapshot, engine, _session(session_id),
-                                  body.include, bundle=body.bundle)
+                                  body.include, bundle=body.bundle, diagnostic_note=body.diagnostic_note,
+                                  compact=body.compact)
         return {"prompt": text, "revision": state.revision,
                 "profile_digest": state.profile_digest}
 

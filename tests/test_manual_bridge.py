@@ -107,3 +107,161 @@ def test_prompt_snapshot_matches_embedded_binding(controller):
     assert context["session_id"] == snapshot.session_id
     assert context["iteration"] == snapshot.iteration + 1
     assert context["base_commit"] == snapshot.last_accepted_commit
+
+
+def test_context_suggestions_match_checkpoint(controller):
+    from automation.context_suggestions import suggest_context
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Fix src/a.txt")
+    result = suggest_context(engine, state.session_id)
+    assert result["revision"] == state.revision
+    assert result["base_commit"] == state.last_accepted_commit
+    assert result["profile_digest"] == state.profile_digest
+    assert [f["path"] for f in result["files"]] == ["src/a.txt"]
+    assert "original" not in json.dumps(result)
+    assert engine.store.get(state.session_id) == state
+    engine.pause(state.session_id)
+    with pytest.raises(ValueError):
+        suggest_context(engine, state.session_id)
+
+
+def test_context_ranking_scope_budget_and_order():
+    from automation.context_suggestions import rank_tree
+    def entry(path, size, mode="100644"):
+        return f"{mode} blob {'a'*40} {size}\t{path}\0".encode()
+    raw = b"".join([
+        entry("src/importParser.py", 40000),
+        entry("src/import_validation.py", 30000),
+        entry("src/helper.py", 100),
+        entry("src/.env", 10),
+        entry("src/import_secret.py", 10),
+        entry("outside/import.py", 1),
+        entry("src/import_link.py", 1, mode="120000"),
+        entry("src/import_large.py", 70000),
+    ])
+    rows, total = rank_tree(raw, "import parser", ["src/helper.py"], ["src/"], ["*secret*"])
+    assert [r["path"] for r in rows] == ["src/importParser.py", "src/helper.py"]
+    assert total == 40100
+    assert rows[1]["reasons"] == ["Changed in previous iteration"]
+    assert rank_tree(raw, "unrelated task", [], ["src/"], ["*secret*"]) == ([], 0)
+    with pytest.raises(ValueError):
+        rank_tree(raw[:-1], "import", [], ["src/"], [])
+
+
+def test_local_diagnostic_classification_and_reviewed_note(controller):
+    from automation.local_diagnostics import classify_log, local_diagnostics
+    from automation.manual_bridge import prepare_prompt_snapshot
+    assert classify_log(b"AssertionError: PRIVATE", "fail") == ["assertion"]
+    assert classify_log(b"ModuleNotFoundError: PRIVATE", "fail") == ["missing_dependency"]
+    assert classify_log(b"anything", "timeout") == ["timeout"]
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    envelope, data = response(state, "original", "bad", "CONTINUE")
+    state, report = engine.submit(state.session_id, envelope, data,
+                                  engine.approve(state.session_id, confirmed=True))
+    assert report.verification_status == "fail"
+    result = local_diagnostics(engine, state.session_id, 1)
+    assert result["iteration"] == 1
+    assert result["checks"]
+    _, plain = prepare_prompt_snapshot(engine, state.session_id)
+    assert "operator_reviewed_diagnostic" not in plain
+    _, noted = prepare_prompt_snapshot(engine, state.session_id, diagnostic_note="Reviewed failure")
+    assert json.loads(noted.split("\n\n", 1)[1])["operator_reviewed_diagnostic"] == "Reviewed failure"
+    with pytest.raises(ValueError):
+        prepare_prompt_snapshot(engine, state.session_id, diagnostic_note="x"*2001)
+
+
+def test_handoff_exports_accepted_net_changes_after_release(controller):
+    from automation.handoff import export_handoff
+    from test_workspace import git
+    root, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    with pytest.raises(ValueError):
+        export_handoff(engine, state.session_id)
+    envelope, data = response(state, "original", "candidate", "CONTINUE")
+    state, _ = engine.submit(state.session_id, envelope, data, engine.approve(state.session_id, confirmed=True))
+    envelope, data = response(state, "candidate", "bad", "CONTINUE")
+    state, report = engine.submit(state.session_id, envelope, data, engine.approve(state.session_id, confirmed=True))
+    assert report.rollback_status == "pass"
+    state = engine.cancel_waiting(state.session_id)
+    exported = export_handoff(engine, state.session_id)
+    assert exported["state"] == "CANCELLED"
+    assert exported["files"] == [{"path":"src/a.txt","kind":"M"}]
+    assert "+candidate" in exported["patch"]
+    assert "+bad" not in exported["patch"]
+    assert exported["base_commit"] == state.original_commit
+    assert exported["accepted_commit"] == state.last_accepted_commit
+    assert git(root, "status", "--porcelain") == b""
+    assert (root / "src/a.txt").read_text() == "original\n"
+    engine.release(state.session_id, confirmed=True)
+    assert export_handoff(engine, state.session_id) == exported
+    git(root, "update-ref", "refs/heads/" + exported["branch"], state.original_commit)
+    from automation.patch_engine import RecoveryRequired
+    with pytest.raises(RecoveryRequired):
+        export_handoff(engine, state.session_id)
+
+
+def test_compact_prompt_preserves_task_source_and_response_binding(controller):
+    from automation.manual_bridge import prepare_prompt_snapshot
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Sửa lỗi nhập dữ liệu")
+    envelope, data = response(state, "original", "bad", "CONTINUE")
+    state, report = engine.submit(state.session_id, envelope, data,
+                                  engine.approve(state.session_id, confirmed=True))
+    assert report.verification_status == "fail"
+    for bundle in (False, True):
+        a, normal = prepare_prompt_snapshot(engine, state.session_id, ["src/a.txt"],
+                                            bundle=bundle, diagnostic_note="Đã kiểm tra")
+        b, compact = prepare_prompt_snapshot(engine, state.session_id, ["src/a.txt"],
+                                             bundle=bundle, diagnostic_note="Đã kiểm tra", compact=True)
+        assert a == b == state
+        full = json.loads(normal.split("\n\n", 1)[1])
+        small = json.loads(compact.split("\n\n", 1)[1])
+        for key in ("schema_version", "session_id", "task_id", "detail_policy"):
+            full["previous_feedback"].pop(key)
+        assert small == full
+        assert len(compact.encode("utf-8")) < len(normal.encode("utf-8"))
+
+
+def test_ide_location_verified_and_released(controller):
+    from automation.ide import workspace_location
+    root, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    result = workspace_location(engine, state.session_id)
+    assert result["revision"] == state.revision
+    assert result["origin_path"] == str(root.resolve())
+    assert result["worktree_path"] == str(engine.manager.worktrees / state.worktree_id)
+    assert result["accepted_commit"] == state.last_accepted_commit
+    assert result["released"] is False
+    assert engine.store.get(state.session_id) == state
+    worktree = Path(result["worktree_path"])
+    (worktree / "src/a.txt").write_text("unexpected\n")
+    from automation.patch_engine import RecoveryRequired
+    with pytest.raises(RecoveryRequired):
+        workspace_location(engine, state.session_id)
+    (worktree / "src/a.txt").write_bytes(b"original\n")
+    state = engine.cancel_waiting(state.session_id)
+    engine.release(state.session_id, confirmed=True)
+    result = workspace_location(engine, state.session_id)
+    assert result["released"] is True
+    assert result["worktree_path"] is None
+    assert result["origin_path"] == str(root.resolve())
+
+
+def test_released_checkpoint_review_rejects_reappearing_folder(controller):
+    from automation.ide import workspace_location
+    from automation.handoff import export_handoff
+    from automation.patch_engine import RecoveryRequired
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    state = engine.cancel_waiting(state.session_id)
+    engine.release(state.session_id, confirmed=True)
+    assert workspace_location(engine, state.session_id)["released"]
+    assert export_handoff(engine, state.session_id)["bytes"] == 0
+    path = engine.manager.worktrees / state.worktree_id
+    path.mkdir()
+    (path / "keep.txt").write_bytes(b"unexpected")
+    for inspect in (workspace_location, export_handoff):
+        with pytest.raises(RecoveryRequired):
+            inspect(engine, state.session_id)
+    assert (path / "keep.txt").read_bytes() == b"unexpected"

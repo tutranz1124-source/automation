@@ -23,6 +23,34 @@ Runtime defaults to local application data (or XDG data directory on Unix). Over
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
 
+### Reuse recent project settings
+
+In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
+
+### Suggest source context
+
+Use Suggest files in a waiting session to rank committed file metadata by task words and previous changed paths. Suggestions are limited to 16 files and 64 KiB of source bytes and respect allowed/protected paths. Use suggested files explicitly to replace the source selection, then generate and review the prompt. This is a filename heuristic, not semantic analysis; binary/text validity is checked at prompt generation. No provider call is made.
+
+### Local failure diagnostics
+
+Inspect a completed iteration in Local failure diagnostics to view bounded private log excerpts and heuristic error categories. Evidence must match the saved report and profile. Excerpts are never automatically added to prompts or feedback. Write a short, reviewed, non-confidential diagnostic note for manual or Codex mode when useful. Notes reset on session revision changes. Baseline-only failures are not yet supported by this viewer.
+
+### Export accepted changes
+
+For a terminal session, use Accepted changes → Review export → Download patch. The export is the net textual diff between the original commit and the last accepted checkpoint (up to 16 MiB), not the last proposed patch. Failed/cancelled sessions may still contain earlier accepted changes. The retained branch must match the stored accepted commit; export also works after successful release. Unsupported net diffs are rejected rather than partially exported. Review the patch locally, verify the destination is clean and at the original commit, then run `git apply --check` with the downloaded patch before manually applying. No automatic origin mutation or merge is performed.
+
+### Prompt size and compact format
+
+The manual Dashboard defaults to Compact prompt. It removes JSON formatting whitespace and repeated previous-feedback metadata, and keeps Unicode text directly readable. All task content, selected source, response binding and verification results remain intact. Uncheck it for the expanded legacy representation. Both Manual and Codex previews show exact UTF-8 byte counts; these are not token counts. No tokenizer or external service is required. Independent provider calls still receive complete selected context.
+
+### IDE folder handoff
+
+Expand Open in local IDE on a waiting, paused or terminal session and select Find workspace. Copy the verified managed folder path into your editor's Open Folder dialog for read-only review. Avoid editor extensions or background tasks that modify managed files. Copy original folder is available separately for manual patch review/apply. After release, the managed folder is unavailable and only the original folder is offered. Ownership, checkpoint and release evidence are rechecked before copying. Both IDE location and patch handoff share the same read-only checkpoint validation; a reappearing released folder or Git metadata blocks review. No editor process, command, custom URI or shell is launched by the server.
+
+### Local runtime storage
+
+Open Local runtime storage and select Scan storage, or run `start.bat storage`. The inventory reports logical bytes by category, volume free space, and whether the bounded scan was partial (20,000 entries maximum). It skips redirected paths, hard-linked files and inaccessible entries; live files may change while scanning. No files, Git metadata or database records are removed. Use existing explicit Release worktree on a clean terminal session; do not delete scratch or recovery evidence blindly.
+
 ## Experimental manual workflow
 
 Start with a disposable clean Git repository. Copy config/example.yaml to a private profile outside the tool repo. Set its real project root, explicit allowed paths and trusted local verification commands. The example remains blocked. Only for code you trust and after reviewing commands, set verification.mode to trusted_project and security.require_network_denial to false. This is not a sandbox. On Windows use a native executable (e.g. python.exe or node.exe), not .cmd/.bat. Avoid commands that write to the worktree. Save the task in a private UTF-8 text file.
