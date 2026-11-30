@@ -45,6 +45,45 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def resolve_native_executable(name: str) -> Path:
+    """Use only absolute PATH entries; never implicit Windows CWD or PATHEXT."""
+    candidate = Path(name)
+    if candidate.is_absolute():
+        found = candidate
+    elif candidate.name == name and "/" not in name and "\\" not in name and ":" not in name:
+        dirs = [Path(p) for p in os.get_exec_path() if Path(p).is_absolute()]
+        if os.name == "nt":
+            found = find_windows_executable(name, dirs)
+        else:
+            resolved = shutil.which(name, path=os.pathsep.join(map(str, dirs))) if dirs else None
+            found = Path(resolved) if resolved else None
+        if found is None:
+            raise ExecutionBlocked("Approved executable not found")
+    else:
+        raise ExecutionBlocked("Executable must be absolute or a bare name")
+    executable = Path(os.path.abspath(found))
+    if os.name == "nt" and executable.suffix.casefold() != ".exe":
+        raise ExecutionBlocked("Windows requires a native executable")
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise ExecutionBlocked("Executable is unavailable")
+    return executable
+
+
+def find_windows_executable(name: str, directories: list[Path]) -> Path | None:
+    """Explicit .exe-only lookup; accepts no batch files, paths or device names."""
+    if not name or any(c in name for c in '/\\:') or name.endswith((" ", ".")):
+        return None
+    if Path(name).suffix and Path(name).suffix.casefold() != ".exe":
+        return None
+    filename = name if name.casefold().endswith(".exe") else name + ".exe"
+    for directory in directories:
+        if directory.is_absolute():
+            candidate = directory / filename
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) -> LocalApproval:
     if confirmed is not True:
         raise ExecutionBlocked("Explicit local approval required")
@@ -52,29 +91,12 @@ def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) 
     commands = []
     for command in profile.verification.commands:
         # Never resolve executable from the target workspace or a relative PATH entry.
-        name = command.argv[0]
-        candidate = Path(name)
-        if candidate.is_absolute():
-            found = candidate
-        elif candidate.name == name and "/" not in name and "\\" not in name:
-            dirs = [p for p in os.get_exec_path() if Path(p).is_absolute()]
-            resolved = shutil.which(name, path=os.pathsep.join(dirs))
-            if not resolved:
-                raise ExecutionBlocked("Approved executable not found")
-            found = Path(resolved)
-        else:
-            raise ExecutionBlocked("Executable must be absolute or a bare name")
-        # Preserve a venv's invocation path: resolving its python symlink
-        # changes sys.prefix and can silently run tests in the wrong environment.
-        executable = Path(os.path.abspath(found))
+        # Keep the absolute invocation path (including virtualenv symlinks).
+        executable = resolve_native_executable(command.argv[0])
         resolved_executable = executable.resolve(strict=True)
         origin = Path(profile.project.root).resolve(strict=True)
         if resolved_executable.is_relative_to(origin) or executable.is_relative_to(origin):
             raise ExecutionBlocked("Executables inside target origin are not approved")
-        if os.name == "nt" and executable.suffix.casefold() != ".exe":
-            raise ExecutionBlocked("Windows requires a native executable")
-        if not executable.is_file() or not os.access(executable, os.X_OK):
-            raise ExecutionBlocked("Executable is unavailable")
         commands.append(ApprovedCommand(command.name, executable, _hash_file(executable),
                                         tuple(command.argv[1:]), command.required))
     return LocalApproval(session_id, profile_digest(profile), tuple(commands))
@@ -226,6 +248,7 @@ class VerificationOutcome:
 class VerificationEngine:
     def __init__(self, patch_engine: PatchEngine, scratch_root: Path, logs: ExecutionLogs | None = None):
         self.patch_engine = patch_engine
+        reject_redirect(scratch_root)
         self.scratch_root = scratch_root.resolve(strict=True)
         reject_redirect(self.scratch_root)
         self.logs = logs or ExecutionLogs(self.scratch_root / "execution.sqlite3")
@@ -297,17 +320,21 @@ class VerificationEngine:
             if cancelled():
                 stopped = True
                 break
+            scratch = Path(tempfile.mkdtemp(prefix="verify-", dir=self.scratch_root))
             try:
-                with tempfile.TemporaryDirectory(prefix="verify-", dir=self.scratch_root) as tmp:
-                    runner = run_trusted_posix
-                    if os.name == "nt":
-                        from .windows_runner import run_trusted_windows
-                        runner = run_trusted_windows
-                    result = runner(
-                        command, workspace.path, Path(tmp),
-                        timeout=profile.execution.command_timeout_seconds,
-                        max_bytes=profile.execution.max_log_bytes, cancelled=cancelled)
+                runner = run_trusted_posix
+                if os.name == "nt":
+                    from .windows_runner import run_trusted_windows
+                    runner = run_trusted_windows
+                result = runner(
+                    command, workspace.path, scratch,
+                    timeout=profile.execution.command_timeout_seconds,
+                    max_bytes=profile.execution.max_log_bytes, cancelled=cancelled)
+                if result.cleanup_confirmed:
+                    shutil.rmtree(scratch)
             except ExecutionBlocked:
+                # No process was started by an ExecutionBlocked runner.
+                shutil.rmtree(scratch)
                 checks.append(VerificationCheck(name=command.name, status="blocked",
                                                 exit_code=None, duration_ms=0,
                                                 excerpt="Execution unavailable; inspect locally."))
@@ -315,8 +342,7 @@ class VerificationEngine:
                 stopped = True
                 break
             except Exception as exc:
-                # Setup, process I/O, native API or scratch cleanup may have
-                # failed after launch. Never assert that recovery is safe.
+                # Preserve scratch when setup, I/O or cleanup is uncertain.
                 raise RecoveryRequired("Execution outcome or cleanup cannot be verified") from exc
             # Persist raw bytes locally before accepting any outcome.
             try:

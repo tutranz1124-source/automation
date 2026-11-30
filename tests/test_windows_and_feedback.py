@@ -67,3 +67,33 @@ def test_feedback_excludes_unreviewed_data():
     assert "private_" not in output
     assert '"changed_file_count": 1' in output
     assert '"exit_code": 1' in output
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
+def test_windows_final_output_and_stdin(tmp_path):
+    executable = Path(sys.executable).absolute()
+    source = tmp_path / "input.txt"
+    source.write_bytes(b"input-token")
+    script = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()+b'|'+b'x'*65536+b'|end')"
+    command = ApprovedCommand("test", executable, _hash_file(executable), ("-c", script), True)
+    result = run_trusted_windows(command, tmp_path, tmp_path, timeout=10,
+                                 max_bytes=100000, input_path=source)
+    assert result.status == "pass" and result.cleanup_confirmed
+    assert result.log == b"input-token|" + b"x"*65536 + b"|end"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
+def test_windows_cooperative_cancel(tmp_path):
+    import threading
+    executable = Path(sys.executable).absolute()
+    command = ApprovedCommand("test", executable, _hash_file(executable),
+                              ("-c", "import time;time.sleep(60)"), True)
+    event = threading.Event()
+    timer = threading.Timer(0.5, event.set)
+    timer.start()
+    try:
+        result = run_trusted_windows(command, tmp_path, tmp_path, timeout=10,
+                                     max_bytes=1024, cancelled=event.is_set)
+    finally:
+        timer.cancel()
+    assert result.status == "cancelled" and result.cleanup_confirmed

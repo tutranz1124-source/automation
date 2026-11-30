@@ -18,8 +18,9 @@ def fixture_repo(tmp_path):
     git(root, "init", "-q")
     git(root, "config", "user.name", "Fixture")
     git(root, "config", "user.email", "fixture@example.invalid")
+    git(root, "config", "core.autocrlf", "false")
     (root / "src").mkdir()
-    (root / "src" / "a.txt").write_text("original\n")
+    (root / "src" / "a.txt").write_bytes(b"original\n")
     git(root, "add", ".")
     git(root, "commit", "-qm", "initial")
     hooks = tmp_path / "hooks"

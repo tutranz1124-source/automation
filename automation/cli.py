@@ -31,6 +31,8 @@ def main(argv=None) -> int:
     parser.add_argument("--runtime", type=Path, default=None)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
+    doctor = sub.add_parser("doctor", help="Check local dependencies and optional disposable runner probe")
+    doctor.add_argument("--probe-runner", action="store_true")
     serve = sub.add_parser("serve", help="Launch private loopback dashboard")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--codex-executable", type=Path)
@@ -90,6 +92,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
+        if args.command == "doctor":
+            from .doctor import diagnose
+            result = diagnose(probe_runner=args.probe_runner)
+            _json(result)
+            return 0 if result["ready"] else 1
         if args.command == "provider-schema":
             from .providers import response_schema
             _json(response_schema())

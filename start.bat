@@ -1,17 +1,38 @@
 @echo off
-setlocal
-cd /d "%~dp0"
+setlocal DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
+if /i "%~1"=="install" goto install
 if not exist ".venv\Scripts\python.exe" (
-  py -3 -m venv .venv
-  if errorlevel 1 exit /b 1
+  echo Local environment missing. Run start.bat install first.
+  exit /b 1
 )
-if "%~1"=="install" (
-  ".venv\Scripts\python.exe" -m pip install -e ".[dev]"
-  exit /b
+".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
+if errorlevel 1 (
+  echo Python 3.11 or newer is required. Repair or recreate the local environment.
+  exit /b 1
 )
 if "%~1"=="" (
   ".venv\Scripts\python.exe" -m automation --help
 ) else (
   ".venv\Scripts\python.exe" -m automation %*
 )
+exit /b %errorlevel%
+
+:install
+if not exist ".venv\Scripts\python.exe" (
+  py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
+  if errorlevel 1 (
+    echo Install Python 3.11 or newer with the Windows py launcher.
+    exit /b 1
+  )
+  py -3 -m venv .venv
+  if errorlevel 1 exit /b 1
+)
+".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
+if errorlevel 1 exit /b 1
+".venv\Scripts\python.exe" -m pip install -e ".[dev]"
+if errorlevel 1 exit /b 1
+".venv\Scripts\python.exe" -m pip check
+if errorlevel 1 exit /b 1
+".venv\Scripts\python.exe" -m automation doctor
 exit /b %errorlevel%

@@ -13,7 +13,7 @@ from automation.store import StateStore
 from automation.verification import VerificationEngine, ExecutionBlocked
 from test_workspace import fixture_repo, git
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX orchestration fixture; Windows tests pending")
+pytestmark = pytest.mark.skipif(os.name not in {"posix", "nt"}, reason="Unsupported runner platform")
 
 
 @pytest.fixture

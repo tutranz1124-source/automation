@@ -11,6 +11,7 @@ _ALLOWED_CORE = {
     "core.repositoryformatversion", "core.filemode", "core.bare",
     "core.logallrefupdates", "core.ignorecase", "core.symlinks",
     "core.autocrlf", "core.safecrlf", "core.precomposeunicode",
+    "core.longpaths", "core.fscache",
 }
 _ALLOWED_OTHER = {"user.name", "user.email", "init.defaultbranch"}
 _REMOTE_KEY = re.compile(r"^(?:remote\..+\.(?:url|pushurl|fetch)|branch\..+\.(?:remote|merge))$")
@@ -22,10 +23,22 @@ class GitError(RuntimeError):
 
 class Git:
     def __init__(self, hooks_dir: Path, executable: Path | None = None):
-        found = str(executable) if executable else shutil.which("git")
+        if executable is not None and not executable.is_absolute():
+            raise GitError("Git executable must be absolute")
+        if os.name == "nt" and executable is None:
+            # Avoid Windows shutil.which implicit CWD/PATHEXT behavior.
+            found = next((str(Path(p) / "git.exe") for p in os.get_exec_path()
+                          if Path(p).is_absolute() and (Path(p) / "git.exe").is_file()), None)
+        else:
+            dirs = [p for p in os.get_exec_path() if Path(p).is_absolute()]
+            found = str(executable) if executable else (
+                shutil.which("git", path=os.pathsep.join(dirs)) if dirs else None)
         if not found:
             raise GitError("Git executable not available")
         self.executable = Path(found).resolve(strict=True)
+        if os.name == "nt" and self.executable.suffix.casefold() != ".exe":
+            raise GitError("Git requires a native executable")
+        reject_redirect(hooks_dir)
         self.hooks_dir = hooks_dir.resolve(strict=True)
         reject_redirect(self.hooks_dir)
         if not self.hooks_dir.is_dir() or any(self.hooks_dir.iterdir()):
@@ -45,7 +58,8 @@ class Git:
         try:
             result = subprocess.run(
                 [str(self.executable), "-c", f"core.hooksPath={self.hooks_dir}",
-                 "-c", "core.fsmonitor=false", "-c", f"core.attributesFile={os.devnull}",
+                 "-c", "core.fsmonitor=false", "-c", "core.fscache=false",
+                 "-c", f"core.attributesFile={os.devnull}",
                  "-c", "protocol.allow=never", "-C", str(cwd), *args],
                 env=self.env, input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, timeout=60, check=False, shell=False,

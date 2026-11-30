@@ -45,6 +45,8 @@ def available():
         import win32pipe
         import win32event
         import win32process
+        import win32api
+        import pywintypes
         return sys.getwindowsversion().major >= 10
     except (ImportError, OSError):
         return False
@@ -149,10 +151,11 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
         sa.bInheritHandle = True
         read, write = win32pipe.CreatePipe(sa, 0)
         stack.callback(read.Close)
-        stack.callback(write.Close)
+        # PyHANDLE.Close is idempotent; only close a live handle at stack exit.
+        stack.callback(lambda: write.Close() if int(write) else None)
         os.set_handle_inheritable(int(read), False)
         stdin = win32file.CreateFile(str(input_path) if input_path is not None else "NUL",
-                                    0x80000000, 1, sa, 3, 0, None)
+                                    0x80000000, 3, sa, 3, 0, None)
         stack.callback(stdin.Close)
         process = None
 
@@ -194,7 +197,9 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
                     if active():
                         status = "blocked"
                         break
-                    if not had_data:
+                    # Recheck the pipe after the final process has exited.
+                    # The previous peek may have raced its last stdout write.
+                    if not drain():
                         status = "pass" if code == 0 else "fail"
                         break
                 if not had_data:
@@ -212,6 +217,11 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
                     process is None or win32event.WaitForSingleObject(process, 0) == 0)
                 if process is not None and cleanup:
                     code = win32process.GetExitCodeProcess(process)
+                    # Drain finite buffered output even on timeout/cancel. Bound
+                    # this separately in case an external broker still writes.
+                    drain_deadline = time.monotonic() + 0.5
+                    while time.monotonic() < drain_deadline and drain():
+                        pass
             except (OSError, pywintypes.error):
                 cleanup = False
     if not cleanup:

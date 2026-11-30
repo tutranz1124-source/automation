@@ -1,0 +1,9 @@
+# P7-D — Windows runtime compatibility
+
+Native verification executable lookup now walks absolute PATH entries explicitly on Windows and ignores implicit CWD and PATHEXT script wrappers. Git lookup follows the same policy; POSIX virtualenv invocation paths remain intact. Conventional Git for Windows local core.longpaths/core.fscache keys are allowed, but fscache is overridden off for managed Git calls. No registry or global Git settings changed. Git patches still require canonical LF and portable unquoted paths; the fixtures pin core.autocrlf=false and write LF bytes to avoid environment-dependent tests. This does not establish compatibility with every existing CRLF checkout.
+
+Windows Job Object runner rechecks stdout after process exit and drains buffered tail after confirmed cleanup. Verification scratch is retained if cleanup is unconfirmed or an unexpected exception occurs. Native runner uses creation-time Job Object assignment, not a security sandbox. Windows child processes launched through external brokers are not necessarily contained.
+
+Launcher requires explicit install, checks Python >=3.11, installs development dependencies and runs pip check and doctor. Doctor checks package availability, SQLite, Git and runner availability; optional disposable Python probe checks stdout and reported cleanup. It does not access a target project, provider credentials or perform inference. Package presence does not substitute for full version compatibility testing. Starlette >=0.44 is required for dev TestClient client-address argument (https://starlette.dev/release-notes/).
+
+CI adds pip check and disposable runner probe. Orchestrator integration tests are no longer blanket-skipped on Windows. Added native stdin/output-tail and cancellation tests and PATH lookup tests. No real Windows execution or full suite was run in the review container; GitHub DNS clone failed. Release requires actual results, not source coverage. No changes to target projects.

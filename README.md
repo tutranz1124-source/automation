@@ -82,3 +82,7 @@ start.bat serve --codex-executable "C:\Tools\codex.exe" --codex-home "C:\Private
 ```
 
 Review the exact first prompt and authorize both sharing and trusted execution. Select 1–10 calls. Stop Batch requests cooperative cancellation; inspect durable attempt and session state after interruption. An accepted atomic operation may finish. See [P7-C2](docs/P7C2_DASHBOARD.md).
+
+### Local environment diagnostics
+
+Run `start.bat doctor` to check installed dependencies, Git and runner availability without accessing a target project or Codex. Run `start.bat doctor --probe-runner` to execute a disposable Python stdout/process-cleanup probe. A successful probe does not verify sandbox permissions or provider authentication. The launcher no longer creates environments on ordinary commands: run `start.bat install` explicitly. Installation includes `pip check`. See [P7-D runtime notes](docs/P7D_WINDOWS.md).
