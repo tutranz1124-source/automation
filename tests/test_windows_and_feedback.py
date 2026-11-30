@@ -1,0 +1,69 @@
+import os
+from pathlib import Path
+import sys
+
+import pytest
+from automation.contracts import VerificationReport, VerificationCheck
+from automation.execution_logs import ExecutionLogs
+from automation.feedback import provider_feedback
+from automation.verification import ApprovedCommand, ProcessResult, _hash_file
+from automation.windows_runner import available, run_trusted_windows
+from test_patch_engine import context, receive
+from test_workspace import fixture_repo
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
+@pytest.mark.parametrize("script,status", [
+    ("print('ok')", "pass"),
+    ("raise SystemExit(7)", "fail"),
+    ("import time; time.sleep(30)", "timeout"),
+    ("print('x'*100000)", "pass"),
+])
+def test_windows_runner(tmp_path, script, status):
+    assert available()
+    executable = Path(sys.executable).resolve()
+    command = ApprovedCommand("test", executable, _hash_file(executable), ("-c", script), True)
+    result = run_trusted_windows(command, tmp_path, tmp_path, timeout=3, max_bytes=1024)
+    assert result.status == status
+    assert result.cleanup_confirmed
+    assert len(result.log) <= 1024
+    if "100000" in script:
+        assert result.truncated
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
+def test_windows_child_cleanup(tmp_path):
+    executable = Path(sys.executable).resolve()
+    script = ("import subprocess,sys,time;"
+              "subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+              "time.sleep(60)")
+    command = ApprovedCommand("test", executable, _hash_file(executable), ("-c", script), True)
+    result = run_trusted_windows(command, tmp_path, tmp_path, timeout=3, max_bytes=1024)
+    assert result.status == "timeout"
+    assert result.cleanup_confirmed
+
+
+def test_local_logs(context, tmp_path):
+    _, _, _, state, _, _ = context
+    logs = ExecutionLogs(tmp_path / "execution.sqlite3")
+    logs.initialize()
+    result = ProcessResult("fail", 1, 12, b"private-output", False, True)
+    logs.record(state, "test", result, 1024)
+    assert logs.read(state.session_id, state.iteration, state.pending_operation_id, "test") == b"private-output"
+    with pytest.raises(ValueError):
+        logs.record(state, "other", result, 1)
+
+
+def test_feedback_excludes_unreviewed_data():
+    report = VerificationReport(
+        schema_version=1, session_id="s", task_id="t", iteration=1,
+        base_commit="a"*40, candidate_digest="b"*64, resulting_commit=None,
+        apply_status="pass", verification_status="fail", rollback_status="pass",
+        changed_files=["src/private_filename.py"],
+        checks=[VerificationCheck(name="private_command", status="fail", exit_code=1,
+                                  duration_ms=100, excerpt="private_output")],
+        next_action="request_fix", error_summary="private_error")
+    output = provider_feedback(report)
+    assert "private_" not in output
+    assert '"changed_file_count": 1' in output
+    assert '"exit_code": 1' in output

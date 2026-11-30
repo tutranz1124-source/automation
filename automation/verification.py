@@ -1,8 +1,4 @@
-"""P3-A: locally approved trusted-project verification.
-
-POSIX process-group cleanup is best effort, not a sandbox. Windows and
-isolation-required policies remain blocked until a supported backend exists.
-"""
+"""Trusted-project verification. No sandbox or network-denial guarantee."""
 from dataclasses import dataclass
 import hashlib
 import os
@@ -16,6 +12,7 @@ import time
 from typing import Callable
 
 from .config import profile_digest
+from .execution_logs import ExecutionLogs
 from .contracts import ProjectProfile, RunState, VerificationCheck
 from .patch_engine import PatchEngine, RecoveryRequired
 from .paths import reject_redirect
@@ -71,6 +68,8 @@ def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) 
         origin = Path(profile.project.root).resolve(strict=True)
         if executable.is_relative_to(origin) or found.absolute().is_relative_to(origin):
             raise ExecutionBlocked("Executables inside target origin are not approved")
+        if os.name == "nt" and executable.suffix.casefold() != ".exe":
+            raise ExecutionBlocked("Windows requires a native executable")
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise ExecutionBlocked("Executable is unavailable")
         commands.append(ApprovedCommand(command.name, executable, _hash_file(executable),
@@ -81,7 +80,11 @@ def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) 
 def _require_supported_policy(profile: ProjectProfile) -> None:
     if profile.verification.mode != "trusted_project" or profile.security.require_network_denial:
         raise ExecutionBlocked("No supported isolation backend for requested policy")
-    if os.name != "posix":
+    if os.name == "nt":
+        from .windows_runner import available
+        if not available():
+            raise ExecutionBlocked("Windows Job Object backend unavailable")
+    elif os.name != "posix":
         raise ExecutionBlocked("Process containment backend unavailable on this platform")
 
 
@@ -209,10 +212,11 @@ class VerificationOutcome:
 
 
 class VerificationEngine:
-    def __init__(self, patch_engine: PatchEngine, scratch_root: Path):
+    def __init__(self, patch_engine: PatchEngine, scratch_root: Path, logs: ExecutionLogs | None = None):
         self.patch_engine = patch_engine
         self.scratch_root = scratch_root.resolve(strict=True)
         reject_redirect(self.scratch_root)
+        self.logs = logs or ExecutionLogs(self.scratch_root / "execution.sqlite3")
 
     def _check_approval(self, profile, state, approval, workspace):
         _require_supported_policy(profile)
@@ -271,6 +275,8 @@ class VerificationEngine:
             for root in (workspace.path, workspace.origin)
         ):
             raise ExecutionBlocked("Scratch must be separate from both workspaces")
+        if commands:
+            self.logs.initialize()
         for command in commands:
             if stopped:
                 break
@@ -279,19 +285,33 @@ class VerificationEngine:
                 break
             try:
                 with tempfile.TemporaryDirectory(prefix="verify-", dir=self.scratch_root) as tmp:
-                    result = run_trusted_posix(
+                    runner = run_trusted_posix
+                    if os.name == "nt":
+                        from .windows_runner import run_trusted_windows
+                        runner = run_trusted_windows
+                    result = runner(
                         command, workspace.path, Path(tmp),
                         timeout=profile.execution.command_timeout_seconds,
                         max_bytes=profile.execution.max_log_bytes, cancelled=cancelled)
-            except (ExecutionBlocked, OSError):
+            except ExecutionBlocked:
                 checks.append(VerificationCheck(name=command.name, status="blocked",
                                                 exit_code=None, duration_ms=0,
                                                 excerpt="Execution unavailable; inspect locally."))
+                blocked = True
                 stopped = True
                 break
+            except Exception as exc:
+                # Setup, process I/O, native API or scratch cleanup may have
+                # failed after launch. Never assert that recovery is safe.
+                raise RecoveryRequired("Execution outcome or cleanup cannot be verified") from exc
+            # Persist raw bytes locally before accepting any outcome.
+            try:
+                self.logs.record(state, command.name, result, profile.execution.max_log_bytes)
+            except Exception as exc:
+                raise RecoveryRequired("Verification log could not be persisted") from exc
             # Deliberately omit raw stdout/stderr from outbound reports. Redaction
             # cannot guarantee removal of arbitrary secret values.
-            excerpt = "Raw output withheld; persistent local logs are not yet supported."
+            excerpt = "Raw output withheld; available in private local execution logs."
             if result.truncated:
                 excerpt += " Capture limit reached."
             checks.append(VerificationCheck(name=command.name, status=result.status,
@@ -302,6 +322,7 @@ class VerificationEngine:
                 intact = self._tree(workspace, state, profile, staged=staged) == tree
             except Exception:
                 intact = False
+            blocked = blocked or result.status == "blocked"
             stopped = not cleanup or not intact or result.status in {"timeout", "cancelled", "blocked"}
         completed = {c.name: c.status for c in checks}
         required_pass = all(completed.get(c.name) == "pass" for c in profile.verification.commands if c.required)
