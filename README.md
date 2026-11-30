@@ -30,9 +30,13 @@ start.bat doctor --probe-runner
 
 Stop if any command fails. Do not force reset, delete runtime data, or automatically downgrade a database. Source rollback and runtime recovery are separate operations; back up important runtime and retained Git branches before updating. No automatic pull, dependency upgrade, schema downgrade or destructive environment repair is performed by the launcher. The Windows launcher CI separately exercises installation and offline commands from a parent folder with a space-containing checkout path.
 
-Alternatively create a virtual environment and install with `python -m pip install -e ".[dev]"`. Use `python -m automation --help`.
+Alternatively create a virtual environment and install with `python -m pip install -c requirements-constraints.txt -e ".[dev]"`. Use `python -m automation --help`.
 
 Runtime defaults to local application data (or XDG data directory on Unix). Override with `--runtime PATH` before the subcommand; use a dedicated private directory outside all target repositories.
+
+### Dependency baseline
+
+`requirements-constraints.txt` records the package versions observed in the successful Windows/Ubuntu regression, Chromium and launcher jobs. Explicit `start.bat install` and all three CI paths use these constraints; ordinary startup never invokes pip. Optional browser packages are constrained but not installed by the launcher. Existing environments may be brought back to the tested versions by an explicit install; finish active work first. Package metadata in `pyproject.toml` retains its supported ranges. This is a version baseline, not a hash-locked or offline wheel supply chain; Python 3.11 and 3.13 on Windows and Ubuntu are the tested matrix, not every Python version or platform. Build tools and any additional platform-specific dependencies are not fully locked. Keep this file under review for dependency security and refresh it deliberately with all CI gates, rather than indefinitely freezing versions or automatically upgrading them.
 
 ## Local dashboard
 
@@ -179,4 +183,4 @@ The wrapper reports the exact commit and pass/fail for dependency, Python syntax
 
 ### Optional real-browser acceptance
 
-The separate Browser acceptance workflow installs test-only Playwright and Chromium on Windows and Linux. It uses a fresh disposable Git repository and runtime, real loopback HTTP and a deterministic local response bundle. It checks creation, pause/resume, context selection, prompt clipboard, patch approval, verification, export, release and narrow-screen overflow. It makes no live provider calls. To run locally after installing the project, install Playwright with `python -m pip install "playwright>=1.50,<2"`, then `python -m playwright install chromium` and `python tests/browser_acceptance.py`. This is not a live Codex test or full accessibility audit.
+The separate Browser acceptance workflow installs test-only Playwright and Chromium on Windows and Linux. It uses a fresh disposable Git repository and runtime, real loopback HTTP and a deterministic local response bundle. It checks creation, pause/resume, context selection, prompt clipboard, patch approval, verification, export, release and narrow-screen overflow. It makes no live provider calls. To run locally after installing the project, install Playwright with `python -m pip install -c requirements-constraints.txt "playwright>=1.50,<2"`, then `python -m playwright install chromium` and `python tests/browser_acceptance.py`. This is not a live Codex test or full accessibility audit.

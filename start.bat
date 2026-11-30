@@ -52,7 +52,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
 if errorlevel 1 exit /b 1
-".venv\Scripts\python.exe" -m pip install -e ".[dev]"
+".venv\Scripts\python.exe" -m pip install -c requirements-constraints.txt -e ".[dev]"
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m pip check
 if errorlevel 1 exit /b 1
