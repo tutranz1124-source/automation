@@ -26,6 +26,7 @@
 *.sqlite3-shm
 # Python
 .venv/
+/.venv-recovery-*/
 venv/
 __pycache__/
 *.py[cod]

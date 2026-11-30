@@ -34,6 +34,20 @@ Alternatively create a virtual environment and install with `python -m pip insta
 
 Runtime defaults to local application data (or XDG data directory on Unix). Override with `--runtime PATH` before the subcommand; use a dedicated private directory outside all target repositories.
 
+### Repairing a broken local Python environment
+
+Close the dashboard, stop all orchestrator/provider/runner processes, and stop any other Python process using this checkout's environment. Keep runtime and project backups separate. If the old Python still works, first run the update-readiness check. If the old Python cannot run, inspect the stopped runtime independently before resuming it.
+
+```bat
+start.bat preserve-env --confirm-stopped
+start.bat install
+start.bat version
+start.bat update-check --confirm-stopped
+start.bat doctor --probe-runner
+```
+
+The preserve command uses the system Python launcher rather than the damaged environment. It renames only the checkout's local `.venv` to a unique ignored `.venv-recovery-...` directory; it does not delete or execute its contents. A missing marker, redirected path or occupied destination is refused. Do not put runtime or project data inside a virtual environment. The preserved environment is not portable and should not be executed under its recovery name. If reinstallation fails, keep both directories and inspect the error; no automatic deletion or restoration occurs. To restore a previously working environment, stop all processes, preserve any new environment separately, then manually move the original directory back to its exact original path. This does not roll back source, schema or runtime changes. Never use an old application version against a newer database without compatibility review.
+
 ### Dependency baseline
 
 `requirements-constraints.txt` records the package versions observed in the successful Windows/Ubuntu regression, Chromium and launcher jobs. Explicit `start.bat install` and all three CI paths use these constraints; ordinary startup never invokes pip. Optional browser packages are constrained but not installed by the launcher. Existing environments may be brought back to the tested versions by an explicit install; finish active work first. Package metadata in `pyproject.toml` retains its supported ranges. This is a version baseline, not a hash-locked or offline wheel supply chain; Python 3.11 and 3.13 on Windows and Ubuntu are the tested matrix, not every Python version or platform. Build tools and any additional platform-specific dependencies are not fully locked. Keep this file under review for dependency security and refresh it deliberately with all CI gates, rather than indefinitely freezing versions or automatically upgrading them.
