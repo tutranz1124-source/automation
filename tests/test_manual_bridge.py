@@ -74,3 +74,13 @@ def test_resume_ambiguous_intent(controller):
     assert resumed.state == "RECOVERY_REQUIRED"
     assert resumed.iteration == 1
     assert engine.inspect(state.session_id)["state"]["state"] == "RECOVERY_REQUIRED"
+
+
+def test_duplicate_manual_envelope_rejected(tmp_path):
+    path = tmp_path / "response.json"
+    path.write_bytes(b'{"schema_version":1,"session_id":"s","task_id":"t",'
+                     b'"iteration":1,"base_commit":"' + b'a'*40 +
+                     b'","decision":"CONTINUE","decision":"DONE","summary":"done",'
+                     b'"artifact_type":"none","artifact_reference":null,"expected_files":[]}')
+    with pytest.raises(ValueError):
+        load_response(path, None, 10000)

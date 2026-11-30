@@ -220,8 +220,14 @@ class StateStore:
         if not 1 <= limit <= 1000:
             raise ValueError("Invalid session limit")
         with self.connection() as db:
-            rows = db.execute("SELECT state_json FROM sessions ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
-        return [RunState.model_validate_json(row["state_json"]) for row in rows]
+            rows = db.execute("SELECT session_id,revision,state_json FROM sessions ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
+        states = []
+        for row in rows:
+            state = RunState.model_validate_json(row["state_json"])
+            if state.session_id != row["session_id"] or state.revision != row["revision"]:
+                raise StateConflict("Stored session identity or revision mismatch")
+            states.append(state)
+        return states
 
 
     def event_state(self, session_id: str, revision: int) -> RunState:

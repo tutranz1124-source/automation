@@ -13,6 +13,7 @@ from pydantic import Field, ValidationError
 from typing import Annotated
 
 from .contracts import Contract, PatchEnvelope
+from .json_boundary import decode_json_object
 from .manual_bridge import load_response, prepare_prompt, read_regular
 
 MAX_BUNDLE_BYTES = 24 * 1024 * 1024
@@ -57,7 +58,7 @@ class StructuredJSONCodec:
         if not data or len(data) > MAX_BUNDLE_BYTES:
             raise ValueError("Invalid response bundle size")
         try:
-            bundle = ResponseBundle.model_validate_json(data)
+            bundle = ResponseBundle.model_validate(decode_json_object(data))
         except (ValidationError, ValueError, RecursionError):
             raise ValueError("Invalid structured response") from None
         payload = None

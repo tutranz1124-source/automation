@@ -157,3 +157,11 @@ def test_db_sidecar_redirect(tmp_path):
         StateStore(db).initialize()
     assert outside.read_bytes() == b"preserve"
     assert not db.exists()
+
+
+def test_list_rejects_mismatched_stored_revision(session):
+    store, state = session
+    with store.connection(write=True) as db:
+        db.execute("UPDATE sessions SET revision=revision+1 WHERE session_id=?", (state.session_id,))
+    with pytest.raises(StateConflict):
+        store.list_sessions()

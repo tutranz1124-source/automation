@@ -19,6 +19,8 @@ from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .config import profile_digest
+from .json_boundary import decode_json_object
+from .store import StateConflict
 from .contracts import Contract, PatchEnvelope, ProjectProfile
 from .feedback import provider_feedback
 from .manual_bridge import MAX_CONTEXT_FILES, prepare_prompt
@@ -82,7 +84,7 @@ async def _body(request: Request, model, limit=MAX_JSON_BYTES):
             raise HTTPException(413, "Request too large")
         raw.extend(chunk)
     try:
-        return model.model_validate_json(bytes(raw))
+        return model.model_validate(decode_json_object(bytes(raw)))
     except (ValidationError, ValueError, RecursionError):
         # Validation errors may contain actual source code, tokens or paths.
         raise HTTPException(422, "Invalid request") from None
@@ -99,7 +101,7 @@ async def _call(fn, *args, **kwargs):
         return await run_in_threadpool(fn, *args, **kwargs)
     except KeyError:
         raise HTTPException(404, "Local record not found") from None
-    except (SessionBusy, RecoveryRequired, ExecutionBlocked, ProviderStopped):
+    except (SessionBusy, RecoveryRequired, ExecutionBlocked, ProviderStopped, StateConflict):
         raise HTTPException(409, "Operation blocked; inspect local session") from None
     except (ValueError, ValidationError):
         raise HTTPException(422, "Operation rejected; check inputs and session state") from None
@@ -286,7 +288,9 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         session_id = _session(session_id)
         if action == "release":
             body = await _body(request, ReleaseRequest, 1024)
-            branch = await _call(engine.release, session_id, confirmed=body.confirm)
+            if not body.confirm:
+                raise HTTPException(409, "Explicit release confirmation required")
+            branch = await _call(engine.release, session_id, confirmed=True)
             return {"released": True, "retained_branch": branch}
         operations = {"pause": engine.pause, "resume": engine.resume, "cancel": engine.cancel_waiting}
         if action not in operations:

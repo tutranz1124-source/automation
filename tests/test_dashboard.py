@@ -130,3 +130,10 @@ def test_automation_requires_server_attestation():
     app = create_app(SimpleNamespace(), token=TOKEN, codex_transport=object())
     with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as c:
         assert c.get("/api/automation", headers=AUTH).json()["enabled"] is False
+
+
+def test_duplicate_json_keys_rejected_at_http_boundary(client):
+    url = "/api/sessions/" + "a"*32 + "/control/release"
+    headers = {**WRITE, "Content-Type": "application/json"}
+    assert client.post(url, headers=headers, content=b'{"confirm":false,"confirm":true}').status_code == 422
+    assert client.post(url, headers=WRITE, json={"confirm": False}).status_code == 409

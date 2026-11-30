@@ -5,6 +5,7 @@ from pathlib import Path
 import stat
 
 from .contracts import PatchEnvelope
+from .json_boundary import decode_json_object
 from .feedback import provider_feedback
 from .patches import validate_scope
 from .paths import reject_redirect
@@ -42,7 +43,7 @@ def load_task(path: Path) -> str:
 
 
 def load_response(envelope_path: Path, patch_path: Path | None, max_patch_bytes: int):
-    envelope = PatchEnvelope.model_validate_json(read_regular(envelope_path, MAX_ENVELOPE_BYTES))
+    envelope = PatchEnvelope.model_validate(decode_json_object(read_regular(envelope_path, MAX_ENVELOPE_BYTES)))
     if envelope.artifact_type == "none":
         if patch_path is not None:
             raise ValueError("No-patch DONE must not include a patch")

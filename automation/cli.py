@@ -150,10 +150,12 @@ def main(argv=None) -> int:
                 # Local preview only. Review contents before copying to a provider.
                 print(prepare_prompt(engine, args.session, args.include))
             elif args.command == "submit":
+                reviewed_state = store.get(args.session)
                 profile = store.get_profile(args.session)
                 envelope, patch = load_response(args.envelope, args.patch, profile.execution.max_patch_bytes)
                 approval = engine.approve(args.session, confirmed=args.approve_trusted)
-                state, report = engine.submit(args.session, envelope, patch, approval)
+                state, report = engine.submit(args.session, envelope, patch, approval,
+                                              expected_revision=reviewed_state.revision)
                 _json({"state": state.model_dump(mode="json"),
                        "feedback": json.loads(provider_feedback(report))})
             elif args.command == "provider-prompt":
@@ -161,9 +163,11 @@ def main(argv=None) -> int:
                 print(prepare_request(engine, args.session, args.include).prompt)
             elif args.command == "provider-submit":
                 from .providers import load_bundle
+                reviewed_state = store.get(args.session)
                 result = load_bundle(engine, args.session, args.bundle)
                 approval = engine.approve(args.session, confirmed=args.approve_trusted)
-                state, report = engine.submit(args.session, result.envelope, result.patch, approval)
+                state, report = engine.submit(args.session, result.envelope, result.patch, approval,
+                                              expected_revision=reviewed_state.revision)
                 _json({"state": state.model_dump(mode="json"),
                        "feedback": json.loads(provider_feedback(report))})
             elif args.command == "codex-run":

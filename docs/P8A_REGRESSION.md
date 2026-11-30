@@ -1,0 +1,7 @@
+# P8-A — targeted runtime regression fixes
+
+Baseline 027b90e. Reproduced Pydantic 2.13.5 accepting repeated JSON keys, including Unicode-escaped aliases, with last-value-wins semantics even in strict extra-forbid models. External raw HTTP request bodies, manual envelopes and structured provider bundles now share a duplicate-key-rejecting UTF-8 JSON object decoder before Pydantic validation. Existing byte limits remain in force. This does not recursively scan arbitrary text strings (including the patch itself), or detect duplicate keys already collapsed by a browser's JSON.parse before submission; the browser previews the canonical parsed value. Internal trusted persistence parsing is unchanged.
+
+CLI manual/structured submission snapshots session revision before import and supplies it to locked submit to reject intervening changes. This does not bind a previous CLI preview to a later invocation. List sessions validates row identity and revision as individual reads do; API maps StateConflict to 409 and independently requires positive release confirmation.
+
+The isolated decoder unit suite was run locally on Python 3.13.5: 11 passed. Source transfer was limited to the new decoder and its unit tests; full repository clone still fails DNS. The remote blob hashes are checked against the tested local files before main is updated. Added integration cases for HTTP, provider and manual import plus inconsistent list revision; those are not yet executed. No Windows runtime or real Codex inference was exercised. No production release claimed.

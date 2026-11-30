@@ -53,3 +53,12 @@ def test_request_and_stale_bundle(controller, tmp_path):
         load_bundle(engine, state.session_id, path)
     path.write_bytes(packet(envelope, patch))
     assert load_bundle(engine, state.session_id, path).patch == patch
+
+
+def test_duplicate_bundle_metadata_rejected():
+    raw = (b'{"envelope":{"schema_version":1,"session_id":"s","task_id":"t",'
+           b'"iteration":1,"iteration":2,"base_commit":"' + b'a'*40 +
+           b'","decision":"DONE","summary":"done","artifact_type":"none",'
+           b'"artifact_reference":null,"expected_files":[]},"patch":null}')
+    with pytest.raises(ValueError):
+        StructuredJSONCodec().decode(raw, 10000)
