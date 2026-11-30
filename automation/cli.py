@@ -64,6 +64,15 @@ def main(argv=None) -> int:
     provider_submit.add_argument("session")
     provider_submit.add_argument("bundle", type=Path)
     provider_submit.add_argument("--approve-trusted", action="store_true")
+    codex = sub.add_parser("codex-run", help="Experimental bounded foreground Codex batch")
+    codex.add_argument("session")
+    codex.add_argument("--executable", type=Path, required=True)
+    codex.add_argument("--codex-home", type=Path, required=True)
+    codex.add_argument("--include", action="append", default=[])
+    codex.add_argument("--max-calls", type=int, default=1)
+    codex.add_argument("--approve-provider", action="store_true",
+                       help="Authorize sending task and selected source, including later revisions, to Codex")
+    codex.add_argument("--approve-trusted", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
@@ -119,6 +128,20 @@ def main(argv=None) -> int:
                 state, report = engine.submit(args.session, result.envelope, result.patch, approval)
                 _json({"state": state.model_dump(mode="json"),
                        "feedback": json.loads(provider_feedback(report))})
+            elif args.command == "codex-run":
+                from .codex_provider import CodexTransport, run_batch
+                if not args.approve_provider or not args.approve_trusted:
+                    raise ValueError("Both explicit approvals required")
+                approval = engine.approve(args.session, confirmed=args.approve_trusted)
+                transport = CodexTransport.create(args.executable, args.codex_home,
+                                                  engine.verifier.scratch_root)
+                def iteration_finished(state, report):
+                    _json({"iteration": state.iteration, "state": state.state,
+                           "feedback": json.loads(provider_feedback(report))})
+                state = run_batch(engine, args.session, transport, include=args.include,
+                                  max_calls=args.max_calls, approved=args.approve_provider,
+                                  approval=approval, on_iteration=iteration_finished)
+                _state(state)
             elif args.command == "inspect":
                 _json(engine.inspect(args.session))
             elif args.command == "pause":

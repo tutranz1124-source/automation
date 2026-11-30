@@ -104,7 +104,8 @@ def _spawn(executable, argv, cwd, env, job, stdin, stdout):
 
 
 def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
-                        max_bytes: int, cancelled=lambda: False) -> ProcessResult:
+                        max_bytes: int, cancelled=lambda: False,
+                        input_path: Path | None = None, launch_env: dict[str, str] | None = None) -> ProcessResult:
     if not available():
         raise ExecutionBlocked("Windows Job Object backend unavailable")
     if timeout <= 0 or max_bytes <= 0:
@@ -136,6 +137,8 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
         "USERPROFILE": str(scratch), "APPDATA": str(scratch), "LOCALAPPDATA": str(scratch),
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
     }
+    if launch_env is not None:
+        env = launch_env
     with ExitStack() as stack:
         job = win32job.CreateJobObject(None, None)
         stack.callback(job.Close)
@@ -148,7 +151,8 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
         stack.callback(read.Close)
         stack.callback(write.Close)
         os.set_handle_inheritable(int(read), False)
-        stdin = win32file.CreateFile("NUL", 0x80000000, 3, sa, 3, 0, None)
+        stdin = win32file.CreateFile(str(input_path) if input_path is not None else "NUL",
+                                    0x80000000, 1, sa, 3, 0, None)
         stack.callback(stdin.Close)
         process = None
 

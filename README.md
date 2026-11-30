@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: P6-A experimental manual CLI, interactive local dashboard and structured provider exchange; runtime and Windows integration tests not yet verified. No automatic provider launch.**
+**Status: P6-B experimental manual and bounded Codex CLI integration; runtime, installed Codex compatibility and Windows integration tests not yet verified.**
 
 ## Local setup (Windows)
 
@@ -51,6 +51,16 @@ start.bat provider-submit SESSION_ID C:\Private\response.json --approve-trusted
 ```
 
 Review the generated prompt and provider response before use. These commands never launch a provider or upload data. See [P6-A provider contracts and feasibility](docs/P6A_PROVIDERS.md) for the official Codex CLI integration direction and its limits.
+
+## Experimental Codex batch
+
+Use only a disposable project until all release gates pass. Install the official Codex CLI and sign in with ChatGPT using a separate private CODEX_HOME, following the official CLI documentation. Select a native executable rather than an npm .cmd wrapper. Do not reuse a normal Codex home: enforcing the login method may affect existing authentication. Preview the context with provider-prompt. Then, if you authorize external disclosure of the selected context and trusted local execution:
+
+```bat
+start.bat codex-run SESSION_ID --executable "C:\Tools\codex.exe" --codex-home "C:\Private\codex-automation" --include src/example.py --max-calls 1 --approve-provider --approve-trusted
+```
+
+The paths are examples. Each call uses the existing session's iteration and failure limits. No API-key fallback, automatic retry, push or merge. If the installed CLI does not support the restricted permission configuration, use the manual bridge rather than weakening permissions. See [P6-B integration and limitations](docs/P6B_CODEX.md).
 
 ## Design
 

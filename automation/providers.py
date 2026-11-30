@@ -32,6 +32,7 @@ class ProviderRequest:
     profile_digest: str
     prompt: str
     prompt_digest: str
+    revision: int
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def prepare_request(engine, session_id: str, include: list[str] | None = None) -
     )
     return ProviderRequest(after.session_id, after.task_id, after.iteration + 1,
                            after.last_accepted_commit, after.profile_digest, prompt,
-                           hashlib.sha256(prompt.encode("utf-8")).hexdigest())
+                           hashlib.sha256(prompt.encode("utf-8")).hexdigest(), after.revision)
 
 
 def load_bundle(engine, session_id: str, path: Path) -> ProviderResult:

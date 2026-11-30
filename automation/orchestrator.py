@@ -192,11 +192,13 @@ class Orchestrator:
         return self._move(state, target, "report_finalized", stop_reason=reason)
 
     def submit(self, session_id: str, envelope: PatchEnvelope, data: bytes | None,
-               approval: LocalApproval, *, cancelled=lambda: False):
+               approval: LocalApproval, *, cancelled=lambda: False, expected_revision: int | None = None):
         envelope = PatchEnvelope.model_validate(envelope.model_dump())
         with self._exclusive(session_id):
             state = self.store.get(session_id)
             profile = self.store.get_profile(session_id)
+            if expected_revision is not None and state.revision != expected_revision:
+                raise ValueError("Session revision changed before submission")
             if state.state != "WAITING_FOR_PROVIDER" or state.pending_operation_id:
                 raise ValueError("Session not waiting for provider")
             if (envelope.session_id != state.session_id or envelope.task_id != state.task_id

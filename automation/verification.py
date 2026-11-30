@@ -129,7 +129,8 @@ def _cleanup_group(proc: subprocess.Popen) -> bool:
 
 def run_trusted_posix(command: ApprovedCommand, cwd: Path, scratch: Path, *,
                       timeout: int, max_bytes: int,
-                      cancelled: Callable[[], bool] = lambda: False) -> ProcessResult:
+                      cancelled: Callable[[], bool] = lambda: False,
+                      input_path: Path | None = None, launch_env: dict[str, str] | None = None) -> ProcessResult:
     if os.name != "posix":
         raise ExecutionBlocked("POSIX backend unavailable")
     if timeout <= 0 or max_bytes <= 0:
@@ -145,9 +146,17 @@ def run_trusted_posix(command: ApprovedCommand, cwd: Path, scratch: Path, *,
         "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "C",
         "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
     }
-    proc = subprocess.Popen([str(command.executable), *command.arguments], cwd=cwd,
-                            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True, shell=False)
+    if launch_env is not None:
+        env = launch_env
+    source = input_path.open("rb") if input_path is not None else None
+    try:
+        proc = subprocess.Popen([str(command.executable), *command.arguments], cwd=cwd,
+                                env=env, stdin=source if source is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=True, shell=False)
+    finally:
+        if source is not None:
+            source.close()
     captured = bytearray()
     truncated = False
     status = "fail"
