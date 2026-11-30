@@ -23,9 +23,29 @@ Runtime defaults to local application data (or XDG data directory on Unix). Over
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
 
+### Keyboard and interaction polish
+
+Use the Skip to workspace link to bypass the session sidebar. Session refreshes preserve scroll position and focus when the focused session is still available. The patch pager moves focus to the preview at page boundaries. Stop controls remain disabled while their current batch's stop request is pending. These are local UI safeguards, not new execution permissions.
+
+### Dashboard layout
+
+The workbench shows the next action for the selected session, hides inactive workflow forms, keeps optional source and prompt settings in disclosure panels, and summarizes feedback before exposing raw JSON. All execution approvals and recovery controls remain explicit. Runtime storage is an on-demand utility below the session workspace. Switching away from unsaved task settings requires confirmation; feedback is bound to the selected report iteration. Lightweight JavaScript interaction checks run in CI without a browser dependency.
+
+### New task form
+
+The task form groups project, task, settings review and execution approval. A readiness hint identifies the first missing requirement, and all configured verification commands can be reviewed without editing advanced JSON. Loading recent settings into an untouched project form needs no redundant replacement confirmation; edited settings still require confirmation. The execution policy remains blocked on recent-project reuse, and the existing complete-profile confirmation remains before starting.
+
 ### Reuse recent project settings
 
 In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
+
+### Rendering and preview limits
+
+Unchanged session revisions are not repainted during polling. Background tabs poll at a slower interval (15 seconds); foreground active sessions retain the 2-second interval and visibility changes request a refresh. Hidden task settings are not repeatedly validated or serialized for display. Large response previews are divided into pages of at most 65,536 UTF-16 code units, favoring line boundaries and preserving all content. Review every relevant page before approval. The original patch bytes and apply-time gates are unchanged.
+
+### Review context and patches
+
+Suggested paths have individual selection controls and a source-byte budget. The selection is not added to the prompt until Use selected suggestions is clicked; existing paths require replacement confirmation. Patch preview shows the response's declared files, decision, summary and size alongside the complete expandable diff. The full diff opens on review, and apply authorization is disabled until a response is loaded. Preview does not replace authoritative apply-time validation and verification.
 
 ### Suggest source context
 

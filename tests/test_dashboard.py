@@ -162,6 +162,12 @@ def test_simplified_workflow_markup(client):
     assert "hidden" in ids["global-stop"][1]
     assert ids["activity-details"][0] == "details"
     assert ids["attempt-details"][0] == "details"
+    assert ids["context-settings"][0] == "details"
+    assert "open" not in ids["context-settings"][1]
+    assert "hidden" in ids["workflow-settings"][1]
+    assert "hidden" in ids["manual-workflow"][1]
+    assert ids["feedback-raw"][0] == "details"
+    assert ids["progress"][1]["aria-label"] == "Iteration budget used"
     assert "reuse-profile" in ids
     assert "hidden" in ids["retry-session"][1]
     assert "hidden" in ids["waiting-hint"][1]

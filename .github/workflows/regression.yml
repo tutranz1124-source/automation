@@ -37,6 +37,9 @@ jobs:
       - name: JavaScript syntax
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node --check automation/web/bootstrap.js
+      - name: Dashboard interaction regression
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test tests/dashboard_interaction.cjs
       - name: Offline three-iteration acceptance fixture
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m automation demo
