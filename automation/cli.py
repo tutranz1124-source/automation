@@ -56,9 +56,21 @@ def main(argv=None) -> int:
                            help="Reapprove frozen local command profile for this invocation")
         if name == "feedback":
             p.add_argument("--iteration", type=int)
+    sub.add_parser("provider-schema", help="Print structured provider response schema")
+    provider_prompt = sub.add_parser("provider-prompt", help="Prepare structured provider prompt locally")
+    provider_prompt.add_argument("session")
+    provider_prompt.add_argument("--include", action="append", default=[])
+    provider_submit = sub.add_parser("provider-submit", help="Submit a reviewed structured response bundle")
+    provider_submit.add_argument("session")
+    provider_submit.add_argument("bundle", type=Path)
+    provider_submit.add_argument("--approve-trusted", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
+        if args.command == "provider-schema":
+            from .providers import response_schema
+            _json(response_schema())
+            return 0
         if args.command == "validate-profile":
             profile = load_profile(args.profile)
             print(json.dumps({"valid": True, "profile_digest": profile_digest(profile),
@@ -95,6 +107,16 @@ def main(argv=None) -> int:
                 envelope, patch = load_response(args.envelope, args.patch, profile.execution.max_patch_bytes)
                 approval = engine.approve(args.session, confirmed=args.approve_trusted)
                 state, report = engine.submit(args.session, envelope, patch, approval)
+                _json({"state": state.model_dump(mode="json"),
+                       "feedback": json.loads(provider_feedback(report))})
+            elif args.command == "provider-prompt":
+                from .providers import prepare_request
+                print(prepare_request(engine, args.session, args.include).prompt)
+            elif args.command == "provider-submit":
+                from .providers import load_bundle
+                result = load_bundle(engine, args.session, args.bundle)
+                approval = engine.approve(args.session, confirmed=args.approve_trusted)
+                state, report = engine.submit(args.session, result.envelope, result.patch, approval)
                 _json({"state": state.model_dump(mode="json"),
                        "feedback": json.loads(provider_feedback(report))})
             elif args.command == "inspect":

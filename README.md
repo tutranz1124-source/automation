@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: P5-B experimental manual CLI and interactive local dashboard; runtime and Windows integration tests not yet verified. No automatic provider integration.**
+**Status: P6-A experimental manual CLI, interactive local dashboard and structured provider exchange; runtime and Windows integration tests not yet verified. No automatic provider launch.**
 
 ## Local setup (Windows)
 
@@ -39,6 +39,18 @@ start.bat status SESSION_ID
 Replace SESSION_ID and paths with real local values. Review the prompt before manually sharing with a provider. Save the response envelope and patch separately; for no-patch DONE omit --patch. Submit reapproves the frozen local command profile. Repeat only while WAITING_FOR_PROVIDER. No API access is required by the manual engine.
 
 Use inspect and resume to examine a stopped session, pause/resume for a waiting session, and cancel to stop at a waiting boundary. A terminal clean session can be released explicitly with `start.bat release SESSION_ID --confirm`; the checkpoint branch remains. Do not delete locks or reset a worktree during recovery without investigating first. See [P4-B handoff](docs/P4B_CLI.md).
+
+## Structured provider exchange
+
+The manual two-file workflow is unchanged. For supported structured-output clients, use a single JSON response containing the envelope and patch text (or null for no-patch DONE).
+
+```bat
+start.bat provider-schema
+start.bat provider-prompt SESSION_ID --include src/example.py
+start.bat provider-submit SESSION_ID C:\Private\response.json --approve-trusted
+```
+
+Review the generated prompt and provider response before use. These commands never launch a provider or upload data. See [P6-A provider contracts and feasibility](docs/P6A_PROVIDERS.md) for the official Codex CLI integration direction and its limits.
 
 ## Design
 
