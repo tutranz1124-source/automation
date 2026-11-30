@@ -52,6 +52,18 @@ def available():
         return False
 
 
+def _create_job():
+    """Create a private unnamed job; pywin32's name wrapper rejects None."""
+    kernel = C.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateJobObjectW
+    create.argtypes = [C.c_void_p, W.LPCWSTR]
+    create.restype = W.HANDLE
+    handle = create(None, None)
+    if not handle:
+        raise C.WinError(C.get_last_error())
+    return handle
+
+
 def _spawn(executable, argv, cwd, env, job, stdin, stdout):
     k = C.WinDLL("kernel32", use_last_error=True)
     init = k.InitializeProcThreadAttributeList
@@ -142,8 +154,8 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
     if launch_env is not None:
         env = launch_env
     with ExitStack() as stack:
-        job = win32job.CreateJobObject(None, None)
-        stack.callback(job.Close)
+        job = _create_job()
+        stack.callback(win32api.CloseHandle, job)
         info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
         info["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)

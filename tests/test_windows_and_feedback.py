@@ -97,3 +97,33 @@ def test_windows_cooperative_cancel(tmp_path):
     finally:
         timer.cancel()
     assert result.status == "cancelled" and result.cleanup_confirmed
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows native unnamed Job Object")
+def test_native_unnamed_job():
+    import win32api
+    import win32job
+    from automation.windows_runner import _create_job
+
+    first = _create_job()
+    try:
+        second = _create_job()
+        try:
+            assert first and second and first != second
+            for handle in (first, second):
+                info = win32job.QueryInformationJobObject(
+                    handle, win32job.JobObjectBasicAccountingInformation)
+                assert info["ActiveProcesses"] == 0
+            # A limit set on one fresh job must not affect the other.
+            info = win32job.QueryInformationJobObject(
+                first, win32job.JobObjectExtendedLimitInformation)
+            info["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            win32job.SetInformationJobObject(first, win32job.JobObjectExtendedLimitInformation, info)
+            other = win32job.QueryInformationJobObject(
+                second, win32job.JobObjectExtendedLimitInformation)
+            assert not (other["BasicLimitInformation"]["LimitFlags"]
+                        & win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        finally:
+            win32api.CloseHandle(second)
+    finally:
+        win32api.CloseHandle(first)
