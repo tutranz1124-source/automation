@@ -33,3 +33,7 @@ After the offline gate passes, verify the manual Dashboard on a separate disposa
 | Stable release approval | Not granted |
 
 Do not add another feature phase until local execution produces concrete failures or these gates pass. No v1.0 tag or release published.
+
+## Runtime validation follow-up
+
+Baseline f686fa0: reproduced false-clean checkout using real Git assume-unchanged. The release gate now validates top-level identity, strips ambient GIT_* overrides and rejects hidden/conflicted index entries. The 9 release-wrapper tests passed locally (5 mocked, 4 real Git cases, including two flag variants). The wrapper remains intended for trusted fresh clones; it is not a filesystem sandbox or proof against concurrent mutation. The CI diagnostic change allows independent checks to report failures even when another check fails, provided dependencies installed. CI results are still required; a draft PR is used for accessible PR-associated workflow evidence. No stable release or live inference.

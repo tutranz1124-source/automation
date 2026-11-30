@@ -1,6 +1,7 @@
 """Local offline acceptance gate; never invokes a provider or a target project."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,13 +19,25 @@ CHECKS = (
 
 
 def git_identity(root):
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
     def git(*args):
-        return subprocess.run(["git", *args], cwd=root, check=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        return subprocess.run(["git", "-c", "core.fsmonitor=false",
+                               "-c", "core.fscache=false", *args], cwd=root, env=env,
+                              check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=30).stdout
+    actual = Path(git("rev-parse", "--show-toplevel").decode("utf-8").rstrip("\r\n"))
+    if actual.resolve(strict=True) != root.resolve(strict=True):
+        raise ValueError("Expected repository root")
     head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
         raise ValueError("Invalid Git identity")
+    entries = git("ls-files", "-v", "-z").split(b"\0")
+    if any(entry and not entry.startswith(b"H ") for entry in entries):
+        return head, False
+    if git("ls-files", "--unmerged", "-z"):
+        return head, False
     return head, not git("status", "--porcelain=v1", "--untracked-files=all")
 
 
