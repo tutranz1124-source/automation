@@ -100,3 +100,14 @@ start.bat provider-check --executable "C:\Tools\codex.exe" --codex-home "C:\Priv
 ```
 
 This checks version, required help flags and reported login mode; it does not send a model prompt, prove the sandbox, or verify account quota. An interrupted probe blocks subsequent automated calls in the same runtime until explicitly acknowledged with `start.bat provider-check-ack --confirm-stopped` after local process inspection. See [P8-C](docs/P8C_COMPATIBILITY.md). Do not enable live automation based only on this check.
+
+
+### Release verification (offline)
+
+From a clean trusted checkout after installation:
+
+```bat
+.venv\Scripts\python.exe scripts\verify_release.py
+```
+
+The wrapper reports the exact commit and pass/fail for dependency, Python syntax, runner, offline demo and pytest checks. It never certifies browser behavior or live provider permissions. Read [the local handoff](docs/P8E_HANDOFF.md) for release gates and targeted fix instructions. No stable release has been approved.

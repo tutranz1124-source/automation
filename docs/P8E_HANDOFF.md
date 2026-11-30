@@ -1,0 +1,35 @@
+# P8-E — release acceptance handoff
+
+Status: experimental release candidate, NOT a stable release. Feature work is frozen pending runtime evidence. Review baseline 4117745. Container GitHub DNS resolution fails; commit status and PR-associated workflow lookup returned no results. Earlier targeted JSON decoder and context reader reports are not full application runs. The new acceptance wrapper's isolated mocked-subprocess unit tests passed 5/5 on Python 3.13.5. No full regression, browser, Windows or live Codex test has been established in this review.
+
+## Local Windows workflow
+
+Use a clean checkout of this repository, not a target project. Do not reset or overwrite user changes. In CMD at the automation repository:
+
+    git status --short
+    git pull --ff-only origin main
+    start.bat install
+    .venv\Scripts\python.exe scripts\verify_release.py
+
+Optional: redirect stdout to an external report file (outside the repository), and stderr to a separate local log. The script checks ordinary Git status and exact HEAD before and after; optionally pass --expected-commit with the full SHA. It runs pip check, compileall, doctor probe, disposable three-iteration demo and full pytest. Exit zero signifies these offline commands passed only. It does not install packages, invoke Codex, launch browsers or publish anything. A timeout or unavailable command stops subsequent checks; inspect descendants before rerunning. Git status is not a security boundary, and ignored files or hidden index flags can affect a local checkout. Use a fresh trusted clone for acceptance. JavaScript syntax still requires node --check automation/web/bootstrap.js separately; CI already includes this check.
+
+## Codex local handoff
+
+Goal: validate and fix existing behavior only. Read this file, docs/P7E_RELEASE.md and docs/P8C_COMPATIBILITY.md. Record exact commit, Python/Git/Windows versions and the first failed stage. Run the offline gate in the installed venv, preserve the complete local output, and inspect only failing tests and directly affected files. Start with import, dependency, schema, Git path and native runner errors. Apply small fixes and add targeted regression coverage. Re-run affected tests, then the full gate on a clean committed candidate. Do not weaken fail-closed behavior, delete user data, change verification semantics to force a pass, skip failing tests, or auto-push changes. Do not run actual Codex inference or access a real target project during offline verification.
+
+After the offline gate passes, verify the manual Dashboard on a separate disposable project (see P7E). Run provider-check on the installed native CLI only with local consent. Effective permission tests and one explicitly authorized disposable inference remain separate gates; preflight alone is insufficient. Keep automatic provider disabled if those gates fail or remain untested.
+
+## Evidence required before stable release
+
+| Gate | Status at handoff |
+| --- | --- |
+| Linux and Windows CI matrix | Unconfirmed |
+| Full offline acceptance and pytest | Unconfirmed |
+| JavaScript syntax and real browser flows | Unconfirmed |
+| Windows process containment and cancellation | Unconfirmed |
+| Crash recovery integration | Unconfirmed |
+| Live Codex permission / authentication / inference | Unconfirmed |
+| Release wrapper isolated unit tests | 5 passed |
+| Stable release approval | Not granted |
+
+Do not add another feature phase until local execution produces concrete failures or these gates pass. No v1.0 tag or release published.
