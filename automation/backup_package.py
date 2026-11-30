@@ -13,10 +13,12 @@ from .backup_plan import DATABASES, inspect_backup
 from .demo import _remove_disposable_tree
 from .git import Git
 from .paths import reject_redirect
+from .runtime import reject_offline_package
 from .store import SCHEMA_VERSION
 from .update_readiness import fingerprint, offline_database
 
 FORMAT_VERSION = 1
+MAX_MANIFEST = 32 * 1024 * 1024
 CHUNK = 1024 * 1024
 
 
@@ -103,6 +105,7 @@ def create_checkpoint_backup(root: Path, destination: Path, *, confirmed=False):
         if (destination.parent.resolve(strict=True) != destination.parent
                 or not separate(root, destination)):
             raise ValueError("Backup destination must be separate from runtime")
+        reject_offline_package(root)
         before = {name: fingerprint(root / name) for name in DATABASES if (root / name).exists()}
         plan = inspect_backup(root, confirmed=True)
         if not plan["plan_ready"]:
@@ -114,6 +117,11 @@ def create_checkpoint_backup(root: Path, destination: Path, *, confirmed=False):
         # Exclusive new directory: no overwrite, no deletion on failure.
         destination.mkdir(mode=0o700)
         result["destination"] = str(destination)
+        pending = destination / "manifest.pending"
+        # Mark incomplete output before any database is copied.
+        with pending.open("xb") as stream:
+            stream.flush()
+            os.fsync(stream.fileno())
         records = []
         for item in plan["databases"]:
             name = item["path"]
@@ -148,10 +156,14 @@ def create_checkpoint_backup(root: Path, destination: Path, *, confirmed=False):
                     "original_runtime": str(root), "files": records, "checkpoints": checkpoints,
                     "excluded": plan["not_in_checkpoint_scope"],
                     "restore_verified": False}
-        pending = destination / "manifest.pending"
-        with pending.open("x", encoding="utf-8", newline="\n") as stream:
-            json.dump(manifest, stream, ensure_ascii=True, indent=2)
-            stream.write("\n")
+        data = (json.dumps(manifest, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
+        if len(data) > MAX_MANIFEST:
+            raise ValueError("Backup manifest exceeds verification limit")
+        reject_redirect(pending)
+        if not pending.is_file() or pending.stat().st_nlink != 1:
+            raise ValueError("Invalid pending manifest")
+        with pending.open("wb") as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
         pending.rename(destination / "manifest.json")

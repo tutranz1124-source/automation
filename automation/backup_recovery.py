@@ -4,23 +4,20 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import tempfile
 
 from . import __version__
-from .backup_package import FORMAT_VERSION, CHUNK, copy_database, file_record, separate
+from .backup_package import FORMAT_VERSION, MAX_MANIFEST, copy_database, file_record, separate
 from .backup_plan import DATABASES
 from .contracts import RunState
 from .demo import _remove_disposable_tree
 from .git import Git
 from .json_boundary import decode_json_object
 from .paths import reject_redirect
+from .runtime import RECOVERY_MARKER
 from .store import SCHEMA_VERSION, StateStore
 from .update_readiness import MAX_SESSIONS, inspect_update, offline_database
-
-MAX_MANIFEST = 32 * 1024 * 1024
-
 
 def require(condition):
     if not condition:
@@ -109,8 +106,9 @@ def load_package(source):
         for index, (row, item) in enumerate(zip(rows, checkpoints), 1):
             exact_keys(item, "session_id revision repository branch original_commit accepted_commit worktree_released bundle")
             state = RunState.model_validate_json(row["state_json"])
-            StateStore._bound_profile(row, row["session_id"])
+            profile = StateStore._bound_profile(row, row["session_id"])
             origin = local_path(item["repository"])
+            require(profile.project.root == item["repository"])
             require(hashlib.sha256(os.fsencode(origin / ".git")).hexdigest()[:32] == state.project_id)
             require(re.fullmatch(r"[0-9a-f]{32}", state.worktree_id))
             require(item["session_id"] == state.session_id and type(item["revision"]) is int
@@ -184,6 +182,12 @@ def recover_backup(source, destination, active_runtime, *, confirmed=False):
         result["destination"] = str(destination)
         evidence = destination / "evidence"
         evidence.mkdir(mode=0o700)
+        # Mark both locations before writing any recovered state.
+        for folder in (destination, evidence):
+            with (folder / RECOVERY_MARKER).open("x", encoding="utf-8") as stream:
+                stream.write("Offline recovery evidence only. Do not initialize as runtime.\n")
+                stream.flush()
+                os.fsync(stream.fileno())
         for name in DATABASES:
             if name in records:
                 require(copy_database(root / name, evidence / name) == records[name])

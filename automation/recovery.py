@@ -125,6 +125,10 @@ def release_workspace(engine, session_id):
                  and receipt["commit_sha"] == state.last_accepted_commit,
                  "Release receipt does not match session")
         if receipt["status"] == "completed":
+            # Idempotence is not evidence that the retained branch still exists.
+            from .checkpoint_view import accepted_checkpoint
+            from .store import TERMINAL
+            accepted_checkpoint(engine, state, profile, allowed_states=TERMINAL)
             return branch
         _require(receipt["status"] == "started", "Unknown release outcome")
     if not receipt:

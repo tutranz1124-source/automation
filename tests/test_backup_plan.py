@@ -77,6 +77,11 @@ def test_paused_checkpoint_and_dirty_workspace(tmp_path):
     assert not report["resume_supported"]
     assert (recovered / "evidence" / "state.sqlite3").read_bytes() == before
     assert git.head(recovered / "repositories" / "00001.git") == baseline
+    import pytest
+    for offline in (destination, recovered, recovered / "evidence"):
+        with pytest.raises(ValueError, match="cannot be used as a live runtime"):
+            Runtime.initialize(offline)
+    assert (recovered / "evidence" / "state.sqlite3").read_bytes() == before
     assert not recover_backup(destination, recovered, runtime.root, confirmed=True)["recovery_created"]
     assert not create_checkpoint_backup(runtime.root, destination, confirmed=True)["backup_created"]
     assert not create_checkpoint_backup(runtime.root, origin / "backup", confirmed=True)["backup_created"]
@@ -111,6 +116,11 @@ def test_paused_checkpoint_and_dirty_workspace(tmp_path):
     assert released["sessions"][0]["action"] == "already_released"
     assert released["release_candidate_count"] == 0
     assert git.head(origin) == baseline
+    assert engine.release(state.session_id, confirmed=True) == item["branch"]
+    git.run(origin, "update-ref", "-d", "refs/heads/" + item["branch"], baseline)
+    with pytest.raises(RuntimeError):
+        engine.release(state.session_id, confirmed=True)
+    assert not inspect_backup(runtime.root, confirmed=True)["plan_ready"]
 
 
 def test_backup_requires_confirmation_and_new_separate_destination(tmp_path):
@@ -161,3 +171,23 @@ def test_maintenance_requires_confirmation_and_preserves_empty_runtime(tmp_path)
     assert report["candidate_measurements_complete"]
     assert not report["backup_verified"]
     assert (root / "state.sqlite3").read_bytes() == before
+
+
+def test_partial_backup_marker_prevents_runtime_initialization(tmp_path, monkeypatch):
+    import pytest
+    from automation import backup_package
+    root = Runtime.initialize(tmp_path / "runtime").root
+    StateStore(root / "state.sqlite3").initialize()
+    source = tmp_path / "failed-backup"
+
+    def fail_copy(*args):
+        raise OSError("fixture interruption")
+
+    monkeypatch.setattr(backup_package, "copy_database", fail_copy)
+    report = backup_package.create_checkpoint_backup(root, source, confirmed=True)
+    assert not report["backup_created"]
+    assert (source / "manifest.pending").is_file()
+    assert not (source / "manifest.json").exists()
+    with pytest.raises(ValueError, match="cannot be used as a live runtime"):
+        Runtime.initialize(source)
+    assert not (source / "state.sqlite3").exists()

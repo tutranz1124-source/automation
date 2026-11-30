@@ -5,6 +5,22 @@ from dataclasses import dataclass
 from .paths import reject_redirect, validate_db_path
 
 
+# Reserved maintenance markers. They protect against accidental startup,
+# not deliberate removal or relocation of database files.
+RECOVERY_MARKER = "RECOVERY_EVIDENCE_ONLY"
+OFFLINE_MARKERS = ("manifest.pending", "manifest.json", RECOVERY_MARKER)
+
+
+def reject_offline_package(root: Path):
+    for name in OFFLINE_MARKERS:
+        marker = root / name
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("Backup or recovery evidence cannot be used as a live runtime")
+
+
 def default_runtime() -> Path:
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
@@ -22,6 +38,7 @@ class Runtime:
         root = root.expanduser().absolute()
         reject_redirect(root)
         root = root.resolve()
+        reject_offline_package(root)
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         for name in ("artifacts", "logs", "inbox", "worktrees"):
             path = root / name
