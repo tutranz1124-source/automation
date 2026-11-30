@@ -12,7 +12,7 @@
  };
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
- let listKey="", feedbackTicket=0;
+ let listKey="", feedbackTicket=0, lastPoll=0;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
  const active=new Set(['COLLECTING_CONTEXT','VALIDATING_PATCH','CHECKPOINT_CREATED','APPLYING','VERIFYING','ACCEPTING','ROLLING_BACK','REPORTING']);
@@ -139,10 +139,13 @@
   try{const [s,p]=await Promise.all([api('/sessions/'+id),api('/sessions/'+id+'/profile')]);if(g!==generation)return;profile=p;sessionNames.set(id,p.profile.project.name);renderList(lastRows);$('session-title').textContent=p.profile.project.name;$('session-task').textContent=p.task||'';$('frozen-profile').textContent=pretty(p.profile);renderState(state&&state.revision>s.revision?state:s);}
   catch(e){if(g===generation)message(e.message);}
  }
- async function refresh(){
-  if(refreshing)return;refreshing=true;const g=generation;
+ async function refresh(force=true){
+  const fast=busy||!!batchInfo.active||active.has(state?.state);
+  const interval=fast?2000:document.hidden?15000:6000;
+  if(refreshing||(!force&&performance.now()-lastPoll<interval))return;
+  refreshing=true;lastPoll=performance.now();const g=generation;
   try{const [rows,info]=await Promise.all([api('/sessions'),api('/automation')]);batchInfo=info;connected=true;$('connection').textContent='Local · connected';renderList(rows);
-   if(selected&&g===generation){const id=selected;const value=await api('/sessions/'+id);if(g===generation&&selected===id&&(!state||value.revision>=state.revision))renderState(value);}
+   if(selected&&g===generation){const id=selected;const value=rows.find(row=>row.session_id===id)||await api('/sessions/'+id);if(g===generation&&selected===id&&(!state||value.revision>=state.revision))renderState(value);}
   }catch(e){$('connection').textContent='Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;controls();}
  }
  async function action(fn){
@@ -224,5 +227,6 @@
  document.querySelectorAll('[data-control]').forEach(btn=>btn.onclick=()=>action(async()=>{const name=btn.dataset.control;if(['release','cancel'].includes(name)&&!window.confirm(name==='release'?'Remove only the clean managed worktree? Checkpoint branch is retained.':'Cancel this waiting or paused session?'))throw Error('Cancelled locally.');const result=await api('/sessions/'+selected+'/control/'+name,name==='release'?{confirm:true}:{});if(name!=='release')renderState(result);else $('inspect-note').textContent='Released worktree; retained '+result.retained_branch;invalidate();}));
  fillProfile();controls();
  if(!token){$('connection').textContent='Open the private terminal launch URL';message('No local access token.');return;}
- refresh();setInterval(refresh,2000);
+ refresh();setInterval(()=>refresh(false),2000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 })();

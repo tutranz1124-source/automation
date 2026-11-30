@@ -62,3 +62,16 @@ def test_duplicate_bundle_metadata_rejected():
            b'"artifact_reference":null,"expected_files":[]},"patch":null}')
     with pytest.raises(ValueError):
         StructuredJSONCodec().decode(raw, 10000)
+
+
+def test_structured_prompt_compact_context(controller):
+    from automation.manual_bridge import prepare_prompt
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Improve source")
+    manual = json.loads(prepare_prompt(engine, state.session_id, ["src/a.txt"]).split("\n\n", 1)[1])
+    request = prepare_request(engine, state.session_id, ["src/a.txt"])
+    context_text = request.prompt.split("\n\n", 1)[1]
+    structured = json.loads(context_text)
+    assert "response_template" not in structured
+    assert structured == {k: v for k, v in manual.items() if k != "response_template"}
+    assert len(context_text) < len(json.dumps(manual, ensure_ascii=True, indent=2))

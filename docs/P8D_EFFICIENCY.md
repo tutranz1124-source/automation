@@ -1,0 +1,9 @@
+# P8-D — scoped context and polling efficiency
+
+Manual and structured requests use one locked context collection. Source reading uses cat-file --batch-check to resolve selected committed blob IDs and sizes, enforces the existing aggregate 64 KiB limit, then cat-file --batch reads by immutable IDs. Exact headers, lengths, separators and UTF-8 are verified. Scope/protected-path validation and workspace cleanliness remain mandatory. No persistent source cache or cross-session reuse. Source retrieval uses two Git subprocesses for 1–16 selected files instead of two per file; no subprocesses for an empty selection. This is not a claim about total engine subprocesses or process output limits under a hostile Git installation.
+
+Structured context uses compact JSON, removes the manual-only response template, and omits redundant identity/detail-policy fields from previous feedback. The schema and instructions still specify required response fields. Manual prompt retains pretty JSON and its template. Each independent provider call still contains all explicitly selected source, task, and latest verification status; no lossy source truncation or assumed conversation memory. Existing request digests and revision guards remain.
+
+Dashboard reuses the selected state from the authenticated session list, with a detail request fallback if absent. Poll intervals: 2 seconds when busy/active, 6 seconds idle visible, approximately 15–16 seconds idle hidden (timer throttling may extend this). Explicit refresh and tab focus request fresh state. Stop controls remain independent of polling. No server API/schema changes.
+
+Targeted batch reader and test file executed with Python 3.13.5 and Git 2.47.3: 7 passed in 0.18 seconds. Tests use a local subprocess fixture, not the entire engine. Full suite, compact prompt integration, browser behavior and actual token consumption remain unverified. GitHub clone still fails DNS in this review environment. No live provider calls.
