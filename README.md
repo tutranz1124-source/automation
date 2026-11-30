@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: P4-B experimental manual CLI; runtime and Windows integration tests not yet verified. No automatic browser/provider integration or dashboard.**
+**Status: P5-A experimental manual CLI and local dashboard API; runtime and Windows integration tests not yet verified. No automatic browser/provider integration or full dashboard UI.**
 
 ## Local setup (Windows)
 
@@ -18,6 +18,10 @@ start.bat validate-profile config\example.yaml
 Alternatively create a virtual environment and install with `python -m pip install -e ".[dev]"`. Use `python -m automation --help`.
 
 Runtime defaults to local application data (or XDG data directory on Unix). Override with `--runtime PATH` before the subcommand; use a dedicated private directory outside all target repositories.
+
+## Local dashboard (API preview)
+
+Run `start.bat serve` after installing updated dependencies, then open the private URL printed in the terminal. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The preview lists sessions; continue using the CLI for interactive workflows until P5-B. See [P5-A backend](docs/P5A_DASHBOARD.md).
 
 ## Experimental manual workflow
 

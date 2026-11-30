@@ -1,0 +1,9 @@
+# P5-A — local dashboard backend
+
+FastAPI runs only on 127.0.0.1, single worker, no proxy headers, no access logs, no CORS and no public API documentation. The launcher prints a random per-process bearer capability in a URL fragment. The temporary bootstrap page removes the fragment and uses the token in memory; reopen the original terminal URL to reconnect. Keep that URL private. Every API endpoint requires the token, and all POST requests additionally require exact same origin. Host and actual socket peer are checked, responses disable caching and framing, and JSON requests are bounded. This protects against ordinary cross-origin browser requests and DNS rebinding; it is not a defense against malicious local processes or browser extensions.
+
+The API uses the same synchronous orchestrator via a worker thread, with existing session locks. It supports listing, inspecting, reading profile, creating sessions, preparing prompt previews, submitting patch bytes as base64, metadata-only feedback, pause/resume/cancel at supported boundaries and explicit clean release. No arbitrary file-read endpoint or provider network connection. The local trusted approval flags authorize the same OS-level access as CLI; the profile digest must match for submit. No sandbox. Do not use with untrusted code.
+
+Request processing is synchronous from the caller's perspective; closing a browser tab does not cancel an operation. No job queue or active cancellation endpoint yet. Per-request limits are not aggregate resource quotas. The minimal bootstrap only displays session state and is not the finished dashboard. P5-B will add project/task UI, profile review, prompt/patch import, progress polling and control buttons. Platform/runtime tests must pass before production use.
+
+Start with `start.bat serve` after reinstalling dependencies; use `--port` to choose an alternative port. Open the private URL printed in the terminal.

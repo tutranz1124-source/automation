@@ -31,6 +31,8 @@ def main(argv=None) -> int:
     parser.add_argument("--runtime", type=Path, default=None)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
+    serve = sub.add_parser("serve", help="Launch private loopback dashboard")
+    serve.add_argument("--port", type=int, default=8765)
     validate = sub.add_parser("validate-profile", help="Validate profile shape without executing anything")
     validate.add_argument("profile", type=Path)
     start = sub.add_parser("start", help="Create worktree and run baseline for a trusted project")
@@ -78,7 +80,10 @@ def main(argv=None) -> int:
             print(provider_feedback(store.get_report(args.session, iteration)))
         else:
             engine = build_engine(runtime)
-            if args.command == "start":
+            if args.command == "serve":
+                from .dashboard import serve as serve_dashboard
+                serve_dashboard(engine, args.port)
+            elif args.command == "start":
                 state = engine.start(load_profile(args.profile), confirmed=args.approve_trusted,
                                      task_text=load_task(args.task_file))
                 _state(state)
