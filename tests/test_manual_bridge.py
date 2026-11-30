@@ -199,3 +199,25 @@ def test_handoff_exports_accepted_net_changes_after_release(controller):
     from automation.patch_engine import RecoveryRequired
     with pytest.raises(RecoveryRequired):
         export_handoff(engine, state.session_id)
+
+
+def test_compact_prompt_preserves_task_source_and_response_binding(controller):
+    from automation.manual_bridge import prepare_prompt_snapshot
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Sửa lỗi nhập dữ liệu")
+    envelope, data = response(state, "original", "bad", "CONTINUE")
+    state, report = engine.submit(state.session_id, envelope, data,
+                                  engine.approve(state.session_id, confirmed=True))
+    assert report.verification_status == "fail"
+    for bundle in (False, True):
+        a, normal = prepare_prompt_snapshot(engine, state.session_id, ["src/a.txt"],
+                                            bundle=bundle, diagnostic_note="Đã kiểm tra")
+        b, compact = prepare_prompt_snapshot(engine, state.session_id, ["src/a.txt"],
+                                             bundle=bundle, diagnostic_note="Đã kiểm tra", compact=True)
+        assert a == b == state
+        full = json.loads(normal.split("\n\n", 1)[1])
+        small = json.loads(compact.split("\n\n", 1)[1])
+        for key in ("schema_version", "session_id", "task_id", "detail_policy"):
+            full["previous_feedback"].pop(key)
+        assert small == full
+        assert len(compact.encode("utf-8")) < len(normal.encode("utf-8"))

@@ -59,6 +59,7 @@
   $('load-feedback').disabled=!ready||!state||state.iteration<1;
   $('load-diagnostics').disabled=$('load-feedback').disabled;
   $('manual-note').disabled=!ready||!waiting||!profile;
+  $('compact-prompt').disabled=$('manual-note').disabled;
   $('inspect').disabled=!ready||!state;
   const exportable=!!state&&terminal.has(state.state)&&!!profile;
   $('handoff-panel').hidden=!exportable;
@@ -85,7 +86,16 @@
   for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
   $('patch').disabled=$('patch').disabled||$('manual-format').value==='bundle';
   $('copy-prompt').disabled=authExpired||!$('prompt-output').value;
+  updatePromptSize('prompt-output','prompt-size');updatePromptSize('batch-prompt','batch-prompt-size');
   $('copy-feedback').disabled=authExpired||$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
+ }
+ const sizeCache=new Map();
+ function updatePromptSize(input,output){
+  const text=$(input).value;if(sizeCache.get(input)===text)return;
+  sizeCache.set(input,text);
+  if(!text){$(output).textContent='';return;}
+  const bytes=new TextEncoder().encode(text).length;
+  $(output).textContent=bytes.toLocaleString()+' UTF-8 bytes · '+text.length.toLocaleString()+' UTF-16 code units. Actual tokens depend on the provider tokenizer.';
  }
  function clearHandoff(){handoffReview=null;$('handoff-output').textContent='No export reviewed.';controls();}
  function clearSuggestions(){contextReview=null;$('context-suggestions').hidden=true;$('context-suggestions').textContent='';$('context-hint').textContent='Suggestions use committed file metadata only. Review before adding files to a prompt.';controls();}
@@ -273,8 +283,8 @@
   if($('include').value.trim()&&!window.confirm('Replace the current source selection with these suggestions?'))return;
   $('include').value=r.files.map(f=>f.path).join('\n');$('include').dispatchEvent(new Event('input'));message('Suggested files selected locally. Generate and review the prompt before sharing.');
  };
- $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle',diagnostic_note:$('manual-note').value});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
- for(const id of ['include','manual-note'])$(id).addEventListener('input',()=>{$('prompt-output').value='';controls();});
+ $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle',diagnostic_note:$('manual-note').value,compact:$('compact-prompt').checked});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
+ for(const id of ['include','manual-note','compact-prompt'])$(id).addEventListener('input',()=>{$('prompt-output').value='';controls();});
  async function copy(text){if(authExpired)throw Error('Reopen the private launch URL.');if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
  $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
  $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));

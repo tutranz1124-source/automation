@@ -50,6 +50,7 @@ class PromptRequest(Contract):
 
 class ManualPromptRequest(PromptRequest):
     bundle: bool = False
+    compact: bool = False
     diagnostic_note: Annotated[str, Field(max_length=2000)] = ""
 
 
@@ -301,7 +302,8 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
     async def prompt(session_id: str, request: Request):
         body = await _body(request, ManualPromptRequest, 32 * 1024)
         state, text = await _call(prepare_prompt_snapshot, engine, _session(session_id),
-                                  body.include, bundle=body.bundle, diagnostic_note=body.diagnostic_note)
+                                  body.include, bundle=body.bundle, diagnostic_note=body.diagnostic_note,
+                                  compact=body.compact)
         return {"prompt": text, "revision": state.revision,
                 "profile_digest": state.profile_digest}
 

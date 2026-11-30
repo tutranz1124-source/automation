@@ -96,13 +96,20 @@ def collect_context(engine, session_id: str, include: list[str] | None = None):
 
 
 def prepare_prompt_snapshot(engine, session_id: str, include: list[str] | None = None,
-                            *, bundle: bool = False, diagnostic_note: str = "") -> tuple:
+                            *, bundle: bool = False, diagnostic_note: str = "", compact: bool = False) -> tuple:
     """Return the revision-bound state and local prompt from one context snapshot."""
     if not isinstance(diagnostic_note, str) or len(diagnostic_note) > 2000 or "\x00" in diagnostic_note:
         raise ValueError("Invalid reviewed diagnostic note")
     state, request = collect_context(engine, session_id, include)
     if diagnostic_note:
         request["operator_reviewed_diagnostic"] = diagnostic_note
+    if compact:
+        # The response template already carries the complete response identity.
+        # Keep the top-level binding for compatibility; omit only redundant
+        # previous-report metadata and whitespace, never source or task content.
+        if request["previous_feedback"] is not None:
+            for key in ("schema_version", "session_id", "task_id", "detail_policy"):
+                request["previous_feedback"].pop(key, None)
     if bundle:
         request["response_template"] = {
             "envelope": request["response_template"],
@@ -123,7 +130,8 @@ def prepare_prompt_snapshot(engine, session_id: str, include: list[str] | None =
         "If genuinely complete without more edits, return DONE with artifact_type none, "
         "artifact_reference null and expected_files []. Local verification decides completion. "
         "If information is missing, request the relevant context before generating a patch.\n\n"
-        + json.dumps(request, ensure_ascii=True, indent=2)
+        + (json.dumps(request, ensure_ascii=False, separators=(",", ":")) if compact
+           else json.dumps(request, ensure_ascii=True, indent=2))
     )
 
 

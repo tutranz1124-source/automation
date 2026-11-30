@@ -309,7 +309,7 @@ def test_prompt_returns_snapshot_binding(monkeypatch):
     session = "a"*32
     snapshot = SimpleNamespace(revision=4, profile_digest="b"*64)
     monkeypatch.setattr(dashboard, "prepare_prompt_snapshot",
-                        lambda engine, session, include, bundle=False, diagnostic_note="": (snapshot, "fixture"))
+                        lambda engine, session, include, bundle=False, diagnostic_note="", compact=False: (snapshot, "fixture"))
     with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
                     client=("127.0.0.1", 12345)) as c:
         result = c.post(f"/api/sessions/{session}/prompt", headers=WRITE, json={"include":[]})
