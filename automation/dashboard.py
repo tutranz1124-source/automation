@@ -240,6 +240,13 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         report = await _call(engine.store.get_report, _session(session_id), iteration)
         return json.loads(provider_feedback(report))
 
+    @app.post("/api/profile/validate", dependencies=auth)
+    async def validate_profile(request: Request):
+        # Parse the original JSON bytes, including duplicate-key rejection.
+        # No project access, profile persistence, or execution authorization.
+        profile = await _body(request, ProjectProfile, 128 * 1024)
+        return {"profile": _dump(profile), "digest": profile_digest(profile)}
+
     @app.post("/api/sessions", dependencies=auth)
     async def start(request: Request):
         body = await _body(request, StartRequest, 256 * 1024)

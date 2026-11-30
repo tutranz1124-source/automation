@@ -166,3 +166,20 @@ def test_simplified_workflow_markup(client):
     for approval in ("start-approval", "submit-approval",
                      "batch-provider-approval", "batch-trusted-approval"):
         assert "checked" not in ids[approval][1]
+
+
+def test_profile_validation_without_project_access(client):
+    from automation.config import load_profile, profile_digest
+    from pathlib import Path
+    profile = load_profile(Path(__file__).resolve().parents[1] / "config/example.yaml")
+    url = "/api/profile/validate"
+    response = client.post(url, headers=WRITE, json=profile.model_dump(mode="json"))
+    assert response.status_code == 200
+    assert response.json() == {"profile": profile.model_dump(mode="json"),
+                               "digest": profile_digest(profile)}
+    assert client.post(url, headers=AUTH, json=profile.model_dump(mode="json")).status_code == 403
+    assert client.post(url, headers={"Origin": ORIGIN}, json=profile.model_dump(mode="json")).status_code == 401
+    raw = profile.model_dump_json().replace('"schema_version":1', '"schema_version":1,"schema_version":1', 1)
+    assert client.post(url, headers={**WRITE, "Content-Type": "application/json"}, content=raw).status_code == 422
+    assert client.post(url, headers=WRITE, json={"project": {"root": "PRIVATE"}}).status_code == 422
+    assert client.post(url, headers={**WRITE, "Content-Type": "application/json"}, content=b" " * (128 * 1024 + 1)).status_code == 413

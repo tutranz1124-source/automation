@@ -12,7 +12,7 @@
  };
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
- let listKey="", feedbackTicket=0, lastPoll=0;
+ let listKey="", feedbackTicket=0, lastPoll=0, profileJsonDirty=false;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
  const active=new Set(['COLLECTING_CONTEXT','VALIDATING_PATCH','CHECKPOINT_CREATED','APPLYING','VERIFYING','ACCEPTING','ROLLING_BACK','REPORTING']);
@@ -20,10 +20,10 @@
  const lines=value=>value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const message=text=>{$('message').textContent=text;};
  const pretty=value=>JSON.stringify(value,null,2);
- async function api(path,body){
+ async function api(path,body,rawJson=false){
   if(!token)throw Error('Open the private URL printed in the terminal.');
   const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
-  if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(body);}
+  if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=rawJson?body:JSON.stringify(body);}
   const response=await fetch('/api'+path,opts);
   if(response.status===401){connected=false;$('connection').textContent='Token expired; reopen launch URL';controls();}
   if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
@@ -31,7 +31,9 @@
  }
  function controls(){
   const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER', paused=state?.state==='PAUSED';
-  $('start').disabled=!ready||!$('start-approval').checked||$('policy').value!=='trusted_project';
+  $('start').disabled=!ready||profileJsonDirty||!$('start-approval').checked||$('policy').value!=='trusted_project';
+  $('start-approval').disabled=!ready||profileJsonDirty;
+  $('profile-edit-status').textContent=profileJsonDirty?'Unapplied JSON edits — Apply profile or explicitly discard them before starting.':'No unapplied JSON edits. Review visible fields and execution policy.';
   $('new-session').disabled=!ready;
   $('reuse-profile').disabled=!ready||!profile;
   $('mode-manual').disabled=busy||!!batchInfo.active;
@@ -57,7 +59,7 @@
    btn.disabled=!ready||!state||!(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
   });
   for(const id of ['envelope','patch','include','submit-approval'])$(id).disabled=!ready||!waiting||!profile;
-  for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','start-approval','close-create'])$(id).disabled=!ready;
+  for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
   $('copy-prompt').disabled=!$('prompt-output').value;
   $('copy-feedback').disabled=$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
  }
@@ -81,7 +83,7 @@
  function fillProfile(){
   $('project-name').value=draft.project.name;$('project-root').value=draft.project.root;
   $('scope').value=draft.project.allowed_paths.join('\n');$('argv').value=JSON.stringify(draft.verification.commands[0].argv);
-  $('policy').value=draft.verification.mode;$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();
+  $('policy').value=draft.verification.mode;$('profile-json').value=pretty(draft);profileJsonDirty=false;$('start-approval').checked=false;controls();
  }
  function collect(){
   const value=structuredClone(draft);
@@ -90,9 +92,10 @@
   if(!value.project.name||!value.project.root||!value.project.allowed_paths.length||!Array.isArray(value.verification.commands[0].argv)||!value.verification.commands[0].argv.length||value.verification.commands[0].argv.some(x=>typeof x!=='string'))throw Error('Complete project, scope and command fields.');
   return value;
  }
- function applyProfile(value){
-  if(!value?.project||!Array.isArray(value.project.allowed_paths)||!value.verification?.commands?.length||!Array.isArray(value.verification.commands[0].argv))throw Error('Invalid profile shape.');
-  draft=value;fillProfile();
+ async function applyProfile(raw){
+  // Validate the original bytes before changing the existing form or draft.
+  const result=await api('/profile/validate',raw,true);
+  draft=structuredClone(result.profile);fillProfile();
  }
  function showCreate(source=null){
   if(busy||!connected||batchInfo.active)return;
@@ -135,7 +138,7 @@
  }
  async function select(id){
   if(busy||!idOk(id))return;
-  const g=++generation;selected=id;state=null;profile=null;clearContext();$('create').hidden=true;$('empty').hidden=true;$('detail').hidden=false;$('session-title').textContent='Session '+id.slice(0,8);$('session-task').textContent='Loading…';$('frozen-profile').textContent='';renderList(lastRows);controls();
+  const g=++generation;selected=id;state=null;profile=null;clearContext();$('create').hidden=true;$('empty').hidden=true;$('detail').hidden=false;$('session-title').textContent='Session '+id.slice(0,8);$('session-task').textContent='Loading…';$('frozen-profile').textContent='';$('state').textContent='Loading';$('state').dataset.tone='normal';for(const field of ['iteration','failures','checkpoint'])$(field).textContent='—';$('checkpoint').title='';$('progress').max=1;$('progress').value=0;$('state-help').textContent='Loading session state…';renderList(lastRows);controls();
   try{const [s,p]=await Promise.all([api('/sessions/'+id),api('/sessions/'+id+'/profile')]);if(g!==generation)return;profile=p;sessionNames.set(id,p.profile.project.name);renderList(lastRows);$('session-title').textContent=p.profile.project.name;$('session-task').textContent=p.task||'';$('frozen-profile').textContent=pretty(p.profile);renderState(state&&state.revision>s.revision?state:s);}
   catch(e){if(g===generation)message(e.message);}
  }
@@ -160,12 +163,16 @@
  $('mode-manual').onclick=()=>showMode('manual');$('mode-codex').onclick=()=>{if(batchInfo.enabled)showMode('codex');};$('close-create').onclick=()=>{$('create').hidden=true;$('empty').hidden=false;};
  $('refresh').onclick=refresh;
  $('start-approval').onchange=controls;$('submit-approval').onchange=controls;
- $('policy').onchange=()=>{const mode=$('policy').value;draft.verification.mode=mode;if(mode==='trusted_project')draft.security.require_network_denial=false;else draft.security.require_network_denial=true;$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();};
- for(const id of ['project-name','project-root','scope','argv','task','profile-json'])$(id).oninput=()=>{$('start-approval').checked=false;controls();};
- $('sync-profile').onclick=()=>{try{draft=collect();$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
- $('apply-profile').onclick=()=>{try{applyProfile(JSON.parse($('profile-json').value));}catch(e){message(e.message);}};
- $('profile-file').onchange=()=>action(async()=>{try{applyProfile(await readJson($('profile-file').files[0],131072));}finally{$('profile-file').value='';}});
+ $('policy').onchange=()=>{const mode=$('policy').value;draft.verification.mode=mode;draft.security.require_network_denial=mode!=='trusted_project';
+  if(!profileJsonDirty){try{draft=collect();}catch(e){/* Keep incomplete visible fields; do not require a full form here. */}$('profile-json').value=pretty(draft);}
+  $('start-approval').checked=false;controls();};
+ for(const id of ['project-name','project-root','scope','argv','task'])$(id).oninput=()=>{$('start-approval').checked=false;controls();};
+ $('profile-json').oninput=()=>{profileJsonDirty=true;$('start-approval').checked=false;controls();};
+ $('sync-profile').onclick=()=>{try{if(profileJsonDirty&&!window.confirm('Discard unapplied JSON edits and use the visible fields?'))return;draft=collect();$('profile-json').value=pretty(draft);profileJsonDirty=false;$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
+ $('apply-profile').onclick=()=>action(async()=>{await applyProfile($('profile-json').value);});
+ $('profile-file').onchange=()=>action(async()=>{try{const file=$('profile-file').files[0];if(!file||file.size>131072)throw Error('Select a JSON profile within 128 KiB.');if(profileJsonDirty&&!window.confirm('Replace unapplied JSON edits with the imported profile?'))return;await applyProfile(await file.text());}finally{$('profile-file').value='';}});
  $('start').onclick=()=>action(async()=>{
+  if(profileJsonDirty)throw Error('Apply or discard pending JSON edits before starting.');
   const p=collect(),task=$('task').value.trim();if(!task||!$('start-approval').checked)throw Error('Task and approval required.');
   if(p.verification.mode!=='trusted_project'||p.security.require_network_denial!==false)throw Error('Choose a supported trusted-project policy explicitly.');
   if(!window.confirm('Authorize execution with your OS permissions? No sandbox.\n\n'+pretty(p)))throw Error('Start cancelled.');
