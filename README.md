@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: experimental release candidate. Windows and Ubuntu offline CI passed on the runtime baseline; browser behavior, local-machine acceptance and live-provider permissions remain separate release gates.**
+**Status: experimental release candidate. Windows and Ubuntu regression and Chromium manual-workflow acceptance passed; actual local-machine installation and live-provider permissions remain separate release gates.**
 
 ## Local setup (Windows)
 
@@ -14,6 +14,21 @@ start.bat doctor --probe-runner
 start.bat demo
 start.bat
 ```
+
+Run `start.bat version` to identify the exact local source commit, checkout cleanliness, package version and whether the imported module resolves to this checkout. This is an installation-identity check, not a dependency audit. `start.bat install` now checks the same identity after dependency and Doctor checks.
+
+### Updating an existing installation
+
+Pause waiting sessions and finish any active operations or provider batches. Close the local dashboard server and all other orchestrator processes before changing source or dependencies. From a clean trusted checkout, record the current commit with `start.bat version`, then run:
+
+```bat
+git pull --ff-only origin main
+start.bat install
+start.bat version
+start.bat doctor --probe-runner
+```
+
+Stop if any command fails. Do not force reset, delete runtime data, or automatically downgrade a database. Source rollback and runtime recovery are separate operations; back up important runtime and retained Git branches before updating. No automatic pull, dependency upgrade, schema downgrade or destructive environment repair is performed by the launcher. The Windows launcher CI separately exercises installation and offline commands from a parent folder with a space-containing checkout path.
 
 Alternatively create a virtual environment and install with `python -m pip install -e ".[dev]"`. Use `python -m automation --help`.
 

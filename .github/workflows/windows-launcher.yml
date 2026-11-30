@@ -1,0 +1,37 @@
+name: Windows launcher
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: workbench checkout
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Confirm missing installation fails without creating a venv
+        shell: cmd
+        run: |
+          call "workbench checkout\start.bat" version
+          if not errorlevel 1 exit /b 1
+          if exist "workbench checkout\.venv\Scripts\python.exe" exit /b 1
+          exit /b 0
+      - name: Install from outside checkout
+        shell: cmd
+        run: call "workbench checkout\start.bat" install
+      - name: Verify installation identity
+        shell: cmd
+        run: call "workbench checkout\start.bat" version
+      - name: Probe installed launcher environment
+        shell: cmd
+        run: call "workbench checkout\start.bat" doctor --probe-runner
+      - name: Offline acceptance through launcher
+        shell: cmd
+        run: call "workbench checkout\start.bat" demo

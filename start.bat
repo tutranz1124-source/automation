@@ -12,6 +12,7 @@ if errorlevel 1 (
   exit /b 1
 )
 if /i "%~1"=="check" goto check
+if /i "%~1"=="version" goto version
 if "%~1"=="" (
   ".venv\Scripts\python.exe" -m automation serve
 ) else (
@@ -27,7 +28,19 @@ if not "%~2"=="" (
 ".venv\Scripts\python.exe" scripts\verify_release.py
 exit /b %errorlevel%
 
+:version
+if not "%~2"=="" (
+  echo Use start.bat version without arguments.
+  exit /b 1
+)
+".venv\Scripts\python.exe" scripts\install_status.py
+exit /b %errorlevel%
+
 :install
+if not "%~2"=="" (
+  echo Use start.bat install without arguments.
+  exit /b 1
+)
 if not exist ".venv\Scripts\python.exe" (
   py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
   if errorlevel 1 (
@@ -44,4 +57,6 @@ if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m pip check
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m automation doctor
+if errorlevel 1 exit /b 1
+".venv\Scripts\python.exe" scripts\install_status.py
 exit /b %errorlevel%
