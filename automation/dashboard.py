@@ -31,6 +31,7 @@ from .batch_control import BatchController
 from .diagnostics import diagnose_error
 from .context_suggestions import suggest_context
 from .local_diagnostics import local_diagnostics
+from .handoff import export_handoff
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -257,6 +258,10 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
     async def feedback(session_id: str, iteration: int):
         report = await _call(engine.store.get_report, _session(session_id), iteration)
         return json.loads(provider_feedback(report))
+
+    @app.get("/api/sessions/{session_id}/handoff", dependencies=auth)
+    async def handoff(session_id: str):
+        return await _call(export_handoff, engine, _session(session_id))
 
     @app.get("/api/sessions/{session_id}/diagnostics/{iteration}", dependencies=auth)
     async def diagnostics(session_id: str, iteration: int):

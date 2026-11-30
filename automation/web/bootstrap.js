@@ -12,7 +12,7 @@
  };
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
- let recentProfiles=[], contextReview=null;
+ let recentProfiles=[], contextReview=null, handoffReview=null;
  let listKey="", feedbackTicket=0, lastPoll=0, profileJsonDirty=false, inspectedRevision=null, loadingProfile=null, profileLoadFailed=false, initialSelection=true, authExpired=false;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
@@ -26,7 +26,7 @@
   const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
   if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=rawJson?body:JSON.stringify(body);}
   const response=await fetch('/api'+path,opts);
-  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';clearSuggestions();controls();}
+  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';clearSuggestions();clearHandoff();controls();}
   if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
   const value=await response.json();
   if(authExpired)throw Error('Token expired; reopen launch URL.');
@@ -60,6 +60,10 @@
   $('load-diagnostics').disabled=$('load-feedback').disabled;
   $('manual-note').disabled=!ready||!waiting||!profile;
   $('inspect').disabled=!ready||!state;
+  const exportable=!!state&&terminal.has(state.state)&&!!profile;
+  $('handoff-panel').hidden=!exportable;
+  $('preview-handoff').disabled=!ready||!exportable;
+  $('download-handoff').disabled=!ready||!exportable||!handoffReview||!handoffReview.bytes;
   const recoverable=state?.state==='RECOVERY_REQUIRED';
   const inspected=recoverable&&inspectedRevision===state.revision;
   $('recovery-controls').hidden=!recoverable;
@@ -83,6 +87,7 @@
   $('copy-prompt').disabled=authExpired||!$('prompt-output').value;
   $('copy-feedback').disabled=authExpired||$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
  }
+ function clearHandoff(){handoffReview=null;$('handoff-output').textContent='No export reviewed.';controls();}
  function clearSuggestions(){contextReview=null;$('context-suggestions').hidden=true;$('context-suggestions').textContent='';$('context-hint').textContent='Suggestions use committed file metadata only. Review before adding files to a prompt.';controls();}
  function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';controls();}
  function invalidateBatch(){
@@ -96,7 +101,7 @@
   invalidate();invalidateBatch();$('prompt-output').value='';controls();
  }
  function clearContext(){
-  feedbackTicket++;$('manual-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';$('diagnostic-details').open=false;clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
+  feedbackTicket++;clearHandoff();$('manual-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';$('diagnostic-details').open=false;clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
   $('batch-note').value='';$('batch-calls').value='1';invalidateBatch();
   invalidate();$('manual-format').value='separate';updateManualFormat();$('include').value='';$('prompt-output').value='';
   $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
@@ -169,7 +174,7 @@
   $('waiting-hint').textContent=state?.state==='PAUSED'?'Paused: resume when you are ready.':remaining===null?'':remaining===0?'Provider waiting window elapsed. Refresh or use Resume to let the engine determine the session outcome.':`Provider waiting window: ${Math.floor(remaining/60)}m ${remaining%60}s. Pause before leaving this task; closing the tab does not pause it.`;
  }
  function renderState(value){
-  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){$('manual-note').value='';$('batch-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;invalidate();invalidateBatch();$('prompt-output').value='';}
+  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){clearHandoff();$('manual-note').value='';$('batch-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;invalidate();invalidateBatch();$('prompt-output').value='';}
   $('state').textContent=value.state.replaceAll('_',' ');$('state').dataset.tone=['FAILED','RECOVERY_REQUIRED','CANCELLED'].includes(value.state)?'warn':'normal';
   $('iteration').textContent=value.iteration+(profile?' / '+profile.profile.execution.max_iterations:'');$('failures').textContent=value.consecutive_failures;
   $('checkpoint').textContent=value.last_accepted_commit.slice(0,9);$('checkpoint').title=value.last_accepted_commit;
@@ -321,6 +326,27 @@
    return 'Local diagnostics loaded. Review privately; write only safe details into the diagnostic note.';
   }catch(e){$('diagnostic-output').textContent='No diagnostics loaded.';throw e;}
  });
+ $('preview-handoff').onclick=()=>action(async()=>{
+  clearHandoff();const id=selected,revision=state.revision;
+  const result=await api('/sessions/'+id+'/handoff');
+  if(id!==selected||revision!==state.revision||result.session_id!==id||result.revision!==revision||result.profile_digest!==profile.digest||result.base_commit!==state.original_commit||result.accepted_commit!==state.last_accepted_commit)throw Error('Session changed; review export again.');
+  const {patch,...summary}=result;
+  const bytes=new TextEncoder().encode(patch);
+  if(bytes.length!==summary.bytes)throw Error('Export byte count mismatch.');
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(hash!==summary.sha256||id!==selected||revision!==state.revision||authExpired)throw Error('Export integrity or session changed; review again.');
+  handoffReview={...summary,payload:bytes};
+  $('handoff-output').textContent=pretty(summary);
+  return bytes.length?'Accepted net patch ready to download. Review the patch before applying.':'No net changes to export.';
+ });
+ $('download-handoff').onclick=()=>{
+  const r=handoffReview;
+  if(authExpired||busy||!connected||batchInfo.active||!r||!state||r.session_id!==selected||r.revision!==state.revision||r.accepted_commit!==state.last_accepted_commit||!r.bytes)return;
+  const url=URL.createObjectURL(new Blob([r.payload],{type:'application/octet-stream'}));
+  const a=document.createElement('a');a.href=url;a.download='accepted-'+r.session_id.slice(0,8)+'-'+r.accepted_commit.slice(0,12)+'.patch';
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  message('Patch download requested. Review the file and verify destination base before applying.');
+ };
  $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');const ticket=++feedbackTicket,id=selected;const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent=pretty(result);});
  for(const id of ['include','batch-note','batch-calls'])$(id).addEventListener('input',invalidateBatch);
  $('batch-provider-approval').onchange=controls;$('batch-trusted-approval').onchange=controls;

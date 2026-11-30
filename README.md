@@ -35,6 +35,10 @@ Use Suggest files in a waiting session to rank committed file metadata by task w
 
 Inspect a completed iteration in Local failure diagnostics to view bounded private log excerpts and heuristic error categories. Evidence must match the saved report and profile. Excerpts are never automatically added to prompts or feedback. Write a short, reviewed, non-confidential diagnostic note for manual or Codex mode when useful. Notes reset on session revision changes. Baseline-only failures are not yet supported by this viewer.
 
+### Export accepted changes
+
+For a terminal session, use Accepted changes → Review export → Download patch. The export is the net textual diff between the original commit and the last accepted checkpoint (up to 16 MiB), not the last proposed patch. Failed/cancelled sessions may still contain earlier accepted changes. The retained branch must match the stored accepted commit; export also works after successful release. Unsupported net diffs are rejected rather than partially exported. Review the patch locally, verify the destination is clean and at the original commit, then run `git apply --check` with the downloaded patch before manually applying. No automatic origin mutation or merge is performed.
+
 ## Experimental manual workflow
 
 Start with a disposable clean Git repository. Copy config/example.yaml to a private profile outside the tool repo. Set its real project root, explicit allowed paths and trusted local verification commands. The example remains blocked. Only for code you trust and after reviewing commands, set verification.mode to trusted_project and security.require_network_denial to false. This is not a sandbox. On Windows use a native executable (e.g. python.exe or node.exe), not .cmd/.bat. Avoid commands that write to the worktree. Save the task in a private UTF-8 text file.

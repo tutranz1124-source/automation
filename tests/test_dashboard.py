@@ -353,3 +353,15 @@ def test_local_diagnostics_requires_token(monkeypatch):
         assert c.get(url).status_code == 401
         assert c.get(url, headers=AUTH).json() == {"iteration":1}
         assert c.get(url, headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403
+
+
+def test_handoff_endpoint_requires_local_token(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "export_handoff", lambda engine, session: {"session_id":session,"patch":"fixture"})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/handoff"
+        assert c.get(url).status_code == 401
+        result = c.get(url, headers=AUTH)
+        assert result.json() == {"session_id":"a"*32,"patch":"fixture"}
+        assert result.headers["Cache-Control"] == "no-store"

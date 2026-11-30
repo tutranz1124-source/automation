@@ -169,3 +169,33 @@ def test_local_diagnostic_classification_and_reviewed_note(controller):
     assert json.loads(noted.split("\n\n", 1)[1])["operator_reviewed_diagnostic"] == "Reviewed failure"
     with pytest.raises(ValueError):
         prepare_prompt_snapshot(engine, state.session_id, diagnostic_note="x"*2001)
+
+
+def test_handoff_exports_accepted_net_changes_after_release(controller):
+    from automation.handoff import export_handoff
+    from test_workspace import git
+    root, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    with pytest.raises(ValueError):
+        export_handoff(engine, state.session_id)
+    envelope, data = response(state, "original", "candidate", "CONTINUE")
+    state, _ = engine.submit(state.session_id, envelope, data, engine.approve(state.session_id, confirmed=True))
+    envelope, data = response(state, "candidate", "bad", "CONTINUE")
+    state, report = engine.submit(state.session_id, envelope, data, engine.approve(state.session_id, confirmed=True))
+    assert report.rollback_status == "pass"
+    state = engine.cancel_waiting(state.session_id)
+    exported = export_handoff(engine, state.session_id)
+    assert exported["state"] == "CANCELLED"
+    assert exported["files"] == [{"path":"src/a.txt","kind":"M"}]
+    assert "+candidate" in exported["patch"]
+    assert "+bad" not in exported["patch"]
+    assert exported["base_commit"] == state.original_commit
+    assert exported["accepted_commit"] == state.last_accepted_commit
+    assert git(root, "status", "--porcelain") == b""
+    assert (root / "src/a.txt").read_text() == "original\n"
+    engine.release(state.session_id, confirmed=True)
+    assert export_handoff(engine, state.session_id) == exported
+    git(root, "update-ref", "refs/heads/" + exported["branch"], state.original_commit)
+    from automation.patch_engine import RecoveryRequired
+    with pytest.raises(RecoveryRequired):
+        export_handoff(engine, state.session_id)
