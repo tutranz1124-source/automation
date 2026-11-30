@@ -1,0 +1,109 @@
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+
+import pytest
+
+from automation.config import profile_digest
+from automation.contracts import ProjectProfile
+from automation.verification import (
+    ApprovedCommand, ExecutionBlocked, VerificationEngine, approve_local,
+    run_trusted_posix, _hash_file,
+)
+from test_patch_engine import context, receive
+from test_workspace import fixture_repo
+
+
+def trusted(profile, script):
+    raw = profile.model_dump()
+    raw["verification"] = {"mode": "trusted_project", "commands": [
+        {"name": "test", "argv": [sys.executable, "-c", script], "required": True}
+    ]}
+    raw["security"]["require_network_denial"] = False
+    return ProjectProfile.model_validate(raw)
+
+
+def test_default_blocked(context, tmp_path):
+    _, workspace, profile, state, _, patch = context
+    receive(context)
+    patch.apply(workspace, state, profile)
+    verify_state = state.model_copy(update={"state": "VERIFYING", "pending_operation_id": "verify1"})
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    outcome = VerificationEngine(patch, scratch).verify(workspace, verify_state, profile, None)
+    assert outcome.status == "blocked"
+    assert outcome.verified_tree is None
+    with pytest.raises(ExecutionBlocked):
+        approve_local(profile, state.session_id, confirmed=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="P3-A POSIX backend only")
+@pytest.mark.parametrize("script,expected", [
+    ("print('ok')", "pass"),
+    ("raise SystemExit(7)", "fail"),
+    ("import time; time.sleep(10)", "timeout"),
+    ("print('x'*100000)", "pass"),
+])
+def test_runner(tmp_path, script, expected):
+    executable = Path(sys.executable).resolve()
+    approved = ApprovedCommand("test", executable, _hash_file(executable), ("-c", script), True)
+    result = run_trusted_posix(approved, tmp_path, tmp_path, timeout=1, max_bytes=1024)
+    assert result.status == expected
+    assert result.cleanup_confirmed
+    assert len(result.log) <= 1024
+    if "100000" in script:
+        assert result.truncated
+
+
+@pytest.mark.skipif(os.name != "posix", reason="P3-A POSIX backend only")
+def test_runner_cancel(tmp_path):
+    executable = Path(sys.executable).resolve()
+    approved = ApprovedCommand("test", executable, _hash_file(executable),
+                               ("-c", "import time; time.sleep(10)"), True)
+    event = threading.Event()
+    timer = threading.Timer(0.2, event.set)
+    timer.start()
+    try:
+        result = run_trusted_posix(approved, tmp_path, tmp_path, timeout=5, max_bytes=100,
+                                   cancelled=event.is_set)
+    finally:
+        timer.cancel()
+    assert result.status == "cancelled"
+    assert result.cleanup_confirmed
+
+
+@pytest.mark.skipif(os.name != "posix", reason="P3-A POSIX backend only")
+def test_candidate_verification(context, tmp_path):
+    _, workspace, profile, state, _, patch = context
+    profile = trusted(profile, "from pathlib import Path; assert Path('src/a.txt').read_text().strip() == 'candidate'")
+    state = state.model_copy(update={"profile_digest": profile_digest(profile)})
+    receive(context)
+    receipt = patch.apply(workspace, state, profile)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    with pytest.raises(ExecutionBlocked):
+        approve_local(profile, state.session_id, confirmed=False)
+    approval = approve_local(profile, state.session_id, confirmed=True)
+    verify_state = state.model_copy(update={"state": "VERIFYING", "pending_operation_id": "verify1"})
+    outcome = VerificationEngine(patch, scratch).verify(workspace, verify_state, profile, approval)
+    assert outcome.verified_tree == receipt.tree
+    assert outcome.checks[0].status == "pass"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="P3-A POSIX backend only")
+def test_candidate_mutation_blocks_acceptance(context, tmp_path):
+    _, workspace, profile, state, _, patch = context
+    profile = trusted(profile, "from pathlib import Path; Path('src/a.txt').write_text('unexpected')")
+    state = state.model_copy(update={"profile_digest": profile_digest(profile)})
+    receive(context)
+    patch.apply(workspace, state, profile)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    approval = approve_local(profile, state.session_id, confirmed=True)
+    verify_state = state.model_copy(update={"state": "VERIFYING", "pending_operation_id": "verify1"})
+    outcome = VerificationEngine(patch, scratch).verify(workspace, verify_state, profile, approval)
+    assert outcome.verified_tree is None
+    assert not outcome.candidate_intact
+    assert (workspace.path / "src/a.txt").read_text() == "unexpected"
