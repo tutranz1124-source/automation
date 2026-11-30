@@ -33,7 +33,14 @@
   return value;
  }
  function controls(){
-  const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER';
+  const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER', paused=state?.state==='PAUSED';
+  const currentBatch=batchInfo.active?.session_id===selected&&!!selected;
+  $('workflow-settings').hidden=!(waiting&&profile);
+  $('manual-workflow').hidden=!(waiting&&profile&&mode==='manual'&&!currentBatch);
+  $('codex-workflow').hidden=!(currentBatch||(waiting&&profile&&mode==='codex'));
+  $('feedback-panel').hidden=!(state&&state.iteration>0);
+  $('next-action').textContent=nextAction(waiting,paused,currentBatch);
+  $('context-count').textContent='· '+lines($('include').value).length+' selected';
   $('retry-session').hidden=!profileLoadFailed||!selected;
   $('retry-session').disabled=!connected||busy||loadingProfile!==null;
   updateWaitingHint();
@@ -46,7 +53,7 @@
   $('new-session').disabled=!ready;
   $('scan-storage').disabled=!ready;
   $('reuse-profile').disabled=!ready||!profile;
-  $('mode-manual').disabled=busy||!!batchInfo.active;
+  $('mode-manual').disabled=!ready;
   $('mode-codex').disabled=!connected||busy||!!batchInfo.active||!batchInfo.enabled;
   $('global-stop').hidden=!batchInfo.active;
   $('global-stop').disabled=!connected||!batchInfo.active||batchInfo.active.stop_requested;
@@ -85,7 +92,9 @@
   $('batch-status').textContent=job?(job.session_id===selected?(job.stop_requested?'Stop requested':'Running')+' · '+job.finished_iterations+'/'+job.max_calls:'Another session is running'):batchInfo.enabled?'Available · experimental':'Disabled at server launch';
   document.querySelectorAll('[data-control]').forEach(btn=>{
    const action=btn.dataset.control;
-   btn.disabled=!ready||!state||!(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
+   const available=!!state&&(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
+   btn.hidden=!available;btn.disabled=!ready||!available;
+   if(action==='resume')btn.textContent=paused?'Resume':waiting?'Check waiting state':'Check interrupted state';
   });
   for(const id of ['envelope','patch','include','submit-approval','manual-format'])$(id).disabled=!ready||!waiting||!profile;
   for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
@@ -93,6 +102,28 @@
   $('copy-prompt').disabled=authExpired||!$('prompt-output').value;
   updatePromptSize('prompt-output','prompt-size');updatePromptSize('batch-prompt','batch-prompt-size');
   $('copy-feedback').disabled=authExpired||$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
+ }
+ function nextAction(waiting,paused,currentBatch){
+  if(!state||!profile)return 'Load session details';
+  if(currentBatch)return 'Automation running — monitor or stop the batch';
+  if(state.state==='RECOVERY_REQUIRED')return 'Inspect recovery details';
+  if(terminal.has(state.state))return 'Review and export accepted changes';
+  if(paused)return 'Resume when ready';
+  if(!waiting)return 'Wait for operation or check interrupted state';
+  if(waitExpired())return 'Check expired waiting window';
+  if(mode==='codex')return batchReview?'Review and authorize the batch':'Review the first Codex prompt';
+  if(reviewed)return 'Review approval, then apply and verify';
+  if($('envelope').files.length)return 'Review the imported response';
+  if($('prompt-output').value)return 'Copy prompt or import response';
+  return 'Select context if needed, then generate prompt';
+ }
+ function displayFeedback(value){
+  $('feedback-output').textContent=pretty(value);
+  const status=s=>String(s||'unknown').replaceAll('_',' ');
+  $('feedback-summary').textContent='Iteration '+value.iteration+' · Apply: '+status(value.apply_status)+' · Verification: '+status(value.verification_status)+' · Rollback: '+status(value.rollback_status)+' · Next: '+status(value.next_action);
+ }
+ function resetFeedback(text='No report selected.'){
+  $('feedback-output').textContent=text;$('feedback-summary').textContent=text;
  }
  const sizeCache=new Map();
  function updatePromptSize(input,output){
@@ -111,7 +142,7 @@
  }
  function showMode(next){
   mode=next;
-  $('manual-workflow').hidden=mode!=='manual';$('codex-workflow').hidden=mode!=='codex';
+  // Visibility is derived in controls() from the mode and session state.
   $('mode-manual').setAttribute('aria-pressed',String(mode==='manual'));$('mode-codex').setAttribute('aria-pressed',String(mode==='codex'));
   $('mode-hint').textContent=mode==='manual'?'Prepare a prompt and import a reviewed response manually.':'Review the first prompt and approve a bounded Codex batch.';
   invalidate();invalidateBatch();$('prompt-output').value='';controls();
@@ -120,7 +151,7 @@
   feedbackTicket++;clearIde();$('ide-panel').open=false;clearHandoff();$('manual-note').value='';$('diagnostic-output').textContent='No diagnostics loaded.';$('diagnostic-details').open=false;clearSuggestions();inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
   $('batch-note').value='';$('batch-calls').value='1';invalidateBatch();
   invalidate();$('manual-format').value='separate';updateManualFormat();$('include').value='';$('prompt-output').value='';
-  $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
+  resetFeedback();$('feedback-raw').open=false;$('context-settings').open=false;$('prompt-options').open=false;$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
  }
  function fillProfile(){
   $('project-name').value=draft.project.name;$('project-root').value=draft.project.root;
@@ -174,7 +205,7 @@
   const visible=rows.filter(row=>[sessionNames.get(row.session_id)||'',row.session_id,row.state].some(v=>v.toLowerCase().includes(query)));
   const key=JSON.stringify([selected,busy,query,visible.map(r=>[r.session_id,r.state,r.iteration,sessionNames.get(r.session_id)])]);
   if(key===listKey)return;listKey=key;parent.replaceChildren();
-  for(const row of visible){if(!idOk(row.session_id))continue;const button=document.createElement('button');button.type='button';button.classList.toggle('selected',row.session_id===selected);button.disabled=busy;
+  for(const row of visible){if(!idOk(row.session_id))continue;const button=document.createElement('button');button.type='button';button.classList.toggle('selected',row.session_id===selected);button.setAttribute('aria-current',row.session_id===selected?'true':'false');button.disabled=busy;
    button.textContent=sessionNames.get(row.session_id)||'Session '+row.session_id.slice(0,8);const small=document.createElement('small');small.textContent=row.session_id.slice(0,8)+' · '+row.state.replaceAll('_',' ')+' · '+row.iteration;button.append(small);button.onclick=()=>select(row.session_id);parent.append(button);}
   if(!visible.length){const p=document.createElement('p');p.className='muted';p.textContent=rows.length?'No matching sessions.':'No sessions yet.';parent.append(p);}
  }
@@ -203,9 +234,9 @@
  }
  async function loadLatest(value){
   const ticket=++feedbackTicket,id=value.session_id,i=value.iteration;
-  $('feedback-output').textContent='Loading report…';
-  try{const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent=pretty(result);}
-  catch(e){if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent='No report selected.';}
+  resetFeedback('Loading report…');
+  try{const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)displayFeedback(result);}
+  catch(e){if(ticket===feedbackTicket&&selected===id)resetFeedback();}
   finally{controls();}
  }
  async function select(id){
@@ -299,7 +330,7 @@
   if($('include').value.trim()&&!window.confirm('Replace the current source selection with these suggestions?'))return;
   $('include').value=r.files.map(f=>f.path).join('\n');$('include').dispatchEvent(new Event('input'));message('Suggested files selected locally. Generate and review the prompt before sharing.');
  };
- $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle',diagnostic_note:$('manual-note').value,compact:$('compact-prompt').checked});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
+ $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle',diagnostic_note:$('manual-note').value,compact:$('compact-prompt').checked});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;return 'Prompt ready. Review and copy it, then import the response.';});
  for(const id of ['include','manual-note','compact-prompt'])$(id).addEventListener('input',()=>{$('prompt-output').value='';controls();});
  async function copy(text){if(authExpired)throw Error('Reopen the private launch URL.');if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
  $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
@@ -325,7 +356,7 @@
   if(bytes&&(bytes.length>profile.profile.execution.max_patch_bytes||!preview.startsWith('diff --git ')||preview.includes('\r')||preview.includes('\0')||!preview.endsWith('\n')))throw Error('Patch must be a Git-style UTF-8 LF diff within the size limit.');
   if(selected!==session||state.revision!==revision||result.revision!==revision||result.profile_digest!==profile.digest||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
   reviewed={envelope,bytes,session,digest:profile.digest,revision};
-  $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');
+  $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');return 'Response reviewed. Check the approval before applying.';
  });
  function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
  function submissionMessage(result){
@@ -338,7 +369,7 @@
  }
  $('submit').onclick=()=>action(async()=>{
   if(!reviewed||reviewed.session!==selected||reviewed.revision!==state.revision||reviewed.digest!==profile.digest||!$('submit-approval').checked)throw Error('Review the current response and approval again.');
-  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;$('feedback-output').textContent=pretty(result.feedback);}$('envelope').value='';$('patch').value='';return submissionMessage(result);
+  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;displayFeedback(result.feedback);}$('envelope').value='';$('patch').value='';return submissionMessage(result);
  });
  $('feedback-iteration').oninput=()=>{$('diagnostic-output').textContent='No diagnostics loaded.';};
  $('load-diagnostics').onclick=()=>action(async()=>{
@@ -390,7 +421,7 @@
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   message('Patch download requested. Review the file and verify destination base before applying.');
  };
- $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');const ticket=++feedbackTicket,id=selected;const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent=pretty(result);});
+ $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');const ticket=++feedbackTicket,id=selected;const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)displayFeedback(result);});
  for(const id of ['include','batch-note','batch-calls'])$(id).addEventListener('input',invalidateBatch);
  $('batch-provider-approval').onchange=controls;$('batch-trusted-approval').onchange=controls;
  $('batch-preview').onclick=()=>action(async()=>{

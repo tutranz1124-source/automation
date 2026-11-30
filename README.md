@@ -23,6 +23,10 @@ Runtime defaults to local application data (or XDG data directory on Unix). Over
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
 
+### Dashboard layout
+
+The workbench shows the next action for the selected session, hides inactive workflow forms, keeps optional source and prompt settings in disclosure panels, and summarizes feedback before exposing raw JSON. All execution approvals and recovery controls remain explicit. Runtime storage is an on-demand utility below the session workspace.
+
 ### Reuse recent project settings
 
 In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
