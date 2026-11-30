@@ -63,3 +63,25 @@ def check_tree_paths(paths: list[str]) -> None:
             previous = seen.setdefault(prefix.casefold(), prefix)
             if previous != prefix:
                 raise ValueError("Case-colliding tree paths")
+
+
+def validate_db_path(path: Path) -> None:
+    """Check database and SQLite sidecars before opening; not a race-proof sandbox."""
+    import stat
+    path = path.absolute()
+    parent = path.parent
+    if not parent.is_dir():
+        raise ValueError("Database parent must exist")
+    # Reject direct parent redirects and redirected ancestors. Canonical
+    # runtime paths are expected; do not silently follow a new junction.
+    if parent.resolve(strict=True) != parent:
+        raise ValueError("Database parent is redirected")
+    for name in (path.name, path.name + "-journal", path.name + "-wal", path.name + "-shm"):
+        candidate = parent / name
+        reject_redirect(candidate)
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Database or sidecar is not a private regular file")

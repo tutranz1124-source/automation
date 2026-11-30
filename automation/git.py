@@ -39,6 +39,7 @@ class Git:
         })
 
     def run(self, cwd: Path, *args: str, data: bytes | None = None) -> bytes:
+        reject_redirect(self.hooks_dir)
         if any(self.hooks_dir.iterdir()):
             raise GitError("Hooks directory is no longer empty")
         try:
@@ -74,7 +75,16 @@ class Git:
             raise GitError("Invalid Git commit identity")
         return sha
 
+    def assert_visible_index(self, cwd: Path) -> None:
+        """Never trust status/diff with hidden or conflicted index entries."""
+        records = self.run(cwd, "ls-files", "-v", "-z").split(b"\0")
+        if any(record and not record.startswith(b"H ") for record in records):
+            raise GitError("Unsupported hidden or conflicted index entries")
+        if self.run(cwd, "ls-files", "--unmerged", "-z"):
+            raise GitError("Unmerged index entries")
+
     def clean(self, cwd: Path, *, include_ignored: bool = False) -> bool:
+        self.assert_visible_index(cwd)
         args = ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
         if include_ignored:
             args.append("--ignored")

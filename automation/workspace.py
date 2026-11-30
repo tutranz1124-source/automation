@@ -35,6 +35,7 @@ class WorkspaceManager:
     """
     def __init__(self, git: Git, worktrees: Path):
         self.git = git
+        reject_redirect(worktrees)
         self.worktrees = worktrees.resolve(strict=True)
         reject_redirect(self.worktrees)
         if not self.worktrees.is_dir():
@@ -49,6 +50,7 @@ class WorkspaceManager:
         # First version only accepts an ordinary primary clone, not linked origins.
         if not marker.is_dir():
             raise WorkspaceError("Expected a primary Git worktree")
+        self._validate_common(marker)
         # Validate local config before checkout or status.
         self.git.validate_config(origin)
         actual = Path(self.git.line(origin, "rev-parse", "--show-toplevel")).resolve(strict=True)
@@ -56,13 +58,62 @@ class WorkspaceManager:
                                     "--git-common-dir")).resolve(strict=True)
         if actual != origin or common != marker.resolve(strict=True):
             raise WorkspaceError("Unexpected repository layout")
-        for name in ("config", "objects", "refs", "worktrees", "info"):
-            reject_redirect(common / name)
-        if (common / "objects" / "info" / "alternates").exists():
-            raise WorkspaceError("Alternate object stores are unsupported")
         if _within(self.worktrees, origin) or _within(origin, self.worktrees):
             raise WorkspaceError("Managed worktrees must be outside the origin")
         return origin, common
+
+    @staticmethod
+    def _validate_common(common: Path) -> None:
+        if not common.is_dir() or common.resolve(strict=True) != common:
+            raise WorkspaceError("Repository metadata is not canonical")
+        for name in ("", "config", "HEAD", "index", "objects", "objects/info",
+                     "refs", "worktrees", "info", "packed-refs", "logs"):
+            reject_redirect(common / name)
+        for name in ("objects/info/alternates", "objects/info/http-alternates",
+                     "commondir", "config.worktree", "info/grafts"):
+            path = common / name
+            reject_redirect(path)
+            if path.exists():
+                raise WorkspaceError("Unsupported repository metadata")
+
+    @staticmethod
+    def _read_marker(path: Path) -> str:
+        reject_redirect(path)
+        if not path.is_file() or path.stat().st_nlink != 1:
+            raise WorkspaceError("Invalid worktree metadata marker")
+        with path.open("rb") as stream:
+            data = stream.read(8193)
+        if len(data) > 8192 or b"\0" in data:
+            raise WorkspaceError("Invalid worktree metadata size")
+        return data.decode("utf-8", errors="strict").rstrip("\r\n")
+
+    def _validate_link(self, workspace: ManagedWorkspace) -> None:
+        """Check conventional absolute links before invoking Git in the worktree."""
+        common = workspace.common_dir
+        if common != workspace.origin / ".git":
+            raise WorkspaceError("Unexpected common repository directory")
+        self._validate_common(common)
+        metadata = common / "worktrees" / workspace.lock_token
+        reject_redirect(metadata)
+        if not metadata.is_dir() or metadata.resolve(strict=True) != metadata:
+            raise WorkspaceError("Worktree metadata directory missing or redirected")
+        for name in ("HEAD", "index", "logs"):
+            reject_redirect(metadata / name)
+        alternate = metadata / "config.worktree"
+        reject_redirect(alternate)
+        if alternate.exists():
+            raise WorkspaceError("Worktree-specific configuration unsupported")
+        pointer = self._read_marker(workspace.path / ".git")
+        if not pointer.startswith("gitdir: "):
+            raise WorkspaceError("Invalid worktree link")
+        target = Path(pointer[8:])
+        backlink = Path(self._read_marker(metadata / "gitdir"))
+        relative_common = Path(self._read_marker(metadata / "commondir"))
+        if (not target.is_absolute() or target.resolve(strict=True) != metadata
+                or not backlink.is_absolute()
+                or backlink.resolve(strict=True) != workspace.path / ".git"
+                or relative_common != Path("../..")):
+            raise WorkspaceError("Worktree metadata link mismatch")
 
     @staticmethod
     def _lock_path(common: Path) -> Path:
@@ -126,8 +177,11 @@ class WorkspaceManager:
             if expected_commit is not None and sha != expected_commit:
                 raise WorkspaceError("Original HEAD changed before creation")
             self._validate_tree(origin, sha)
-            if path.exists() or path.is_symlink():
-                raise WorkspaceError("Worktree destination already exists")
+            metadata = common / "worktrees" / token
+            reject_redirect(path)
+            reject_redirect(metadata)
+            if path.exists() or metadata.exists():
+                raise WorkspaceError("Worktree destination or metadata already exists")
             mutation_started = True
             self.git.run(origin, "worktree", "add", "-b", branch, str(path), sha)
             managed = ManagedWorkspace(origin, common, path, branch, sha, token)
@@ -147,9 +201,9 @@ class WorkspaceManager:
         if (workspace.path != self.worktrees / workspace.lock_token
                 or workspace.branch != "automation/" + workspace.lock_token):
             raise WorkspaceError("Unexpected workspace identity")
-        self._assert_lock(workspace.common_dir, workspace.lock_token)
         reject_redirect(workspace.path)
-        reject_redirect(workspace.path / ".git")
+        self._validate_link(workspace)
+        self._assert_lock(workspace.common_dir, workspace.lock_token)
         self.git.validate_config(workspace.path)
         actual = Path(self.git.line(workspace.path, "rev-parse", "--show-toplevel")).resolve(strict=True)
         common = Path(self.git.line(workspace.path, "rev-parse", "--path-format=absolute",

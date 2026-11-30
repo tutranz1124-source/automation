@@ -184,3 +184,16 @@ def test_interrupted_receipt_not_replayed(context):
     with pytest.raises(RecoveryRequired):
         engine.apply(workspace, state, profile)
     assert engine.git.clean(workspace.path, include_ignored=True)
+
+
+def test_hidden_candidate_cannot_be_accepted(context):
+    _, workspace, profile, state, store, engine = context
+    receive(context)
+    receipt = engine.apply(workspace, state, profile)
+    git(workspace.path, "update-index", "--assume-unchanged", "src/a.txt")
+    (workspace.path / "src/a.txt").write_text("hidden mutation")
+    accept_state = state.model_copy(update={"state": "ACCEPTING", "pending_operation_id": "accept1"})
+    with pytest.raises(RecoveryRequired):
+        engine.accept(workspace, accept_state, profile, verified_tree=receipt.tree)
+    assert store.get("s1", 1).status == "staged"
+    assert engine.git.head(workspace.path) == state.last_accepted_commit

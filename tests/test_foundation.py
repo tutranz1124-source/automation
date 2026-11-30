@@ -130,3 +130,30 @@ def test_cli(tmp_path, capsys):
     assert (tmp_path / "rt" / "state.sqlite3").exists()
     assert main(["validate-profile", str(EXAMPLE)]) == 0
     assert '"execution_available": false' in capsys.readouterr().out
+
+
+def test_stored_profile_digest_mismatch(session, profile):
+    store, state = session
+    raw = profile.model_dump()
+    raw["project"]["name"] = "Changed behind state"
+    changed = ProjectProfile.model_validate(raw)
+    with store.connection(write=True) as db:
+        db.execute("UPDATE sessions SET profile_json=? WHERE session_id=?",
+                   (changed.model_dump_json(), state.session_id))
+    with pytest.raises(StateConflict):
+        store.get_profile(state.session_id)
+
+
+def test_db_sidecar_redirect(tmp_path):
+    db = tmp_path / "state.sqlite3"
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"preserve")
+    sidecar = tmp_path / "state.sqlite3-journal"
+    try:
+        sidecar.symlink_to(outside)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    with pytest.raises(ValueError):
+        StateStore(db).initialize()
+    assert outside.read_bytes() == b"preserve"
+    assert not db.exists()

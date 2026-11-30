@@ -4,6 +4,7 @@ from .config import profile_digest
 from .contracts import ProjectProfile, RunState
 from .git import GitError
 from .patches import parse_patch, validate_changes
+from .paths import safe_target
 from .workspace import ManagedWorkspace, WorkspaceManager
 
 
@@ -40,6 +41,10 @@ class PatchEngine:
                                          new, state.pending_operation_id, tree)
 
     def _staged(self, path):
+        try:
+            self.git.assert_visible_index(path)
+        except GitError as exc:
+            raise RecoveryRequired("Candidate index visibility cannot be verified") from exc
         raw = self.git.run(path, "diff", "--cached", "--name-status", "-z",
                            "--no-renames", "--no-ext-diff", "--no-textconv")
         entries = raw.decode("utf-8", errors="strict").split("\0")[:-1]
@@ -57,6 +62,10 @@ class PatchEngine:
     def _candidate(self, workspace, receipt, max_bytes):
         changes = parse_patch(receipt.data, max_bytes)
         expected = {(c.kind, c.path) for c in changes}
+        for change in changes:
+            target = safe_target(workspace.path, change.path)
+            if target.exists() != (change.kind != "D"):
+                raise RecoveryRequired("Candidate target existence mismatch")
         if self._staged(workspace.path) != expected:
             raise RecoveryRequired("Staged changes differ from validated patch")
         tree = self.git.line(workspace.path, "write-tree")

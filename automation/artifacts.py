@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from contextlib import contextmanager
 from .contracts import PatchEnvelope
+from .paths import validate_db_path
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class ArtifactStore:
 
     @contextmanager
     def _db(self):
+        validate_db_path(self.path)
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=FULL")

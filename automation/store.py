@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 from .config import profile_digest, profile_json
 from .contracts import ProjectProfile, RunState, VerificationReport
+from .paths import validate_db_path
 
 SCHEMA_VERSION = 3
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED"}
@@ -28,6 +29,7 @@ class StateStore:
 
     @contextmanager
     def connection(self, *, write=False):
+        validate_db_path(self.path)
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
@@ -106,17 +108,25 @@ class StateStore:
 
     def get(self, session_id: str) -> RunState:
         with self.connection() as db:
-            row = db.execute("SELECT state_json FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+            row = db.execute("SELECT revision,state_json FROM sessions WHERE session_id=?", (session_id,)).fetchone()
         if row is None:
             raise KeyError(session_id)
-        return RunState.model_validate_json(row["state_json"])
+        state = RunState.model_validate_json(row["state_json"])
+        if state.session_id != session_id or state.revision != row["revision"]:
+            raise StateConflict("Stored session identity or revision mismatch")
+        return state
 
     def get_profile(self, session_id: str) -> ProjectProfile:
         with self.connection() as db:
-            row = db.execute("SELECT profile_json FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+            row = db.execute("SELECT revision,profile_json,state_json FROM sessions WHERE session_id=?", (session_id,)).fetchone()
         if row is None:
             raise KeyError(session_id)
-        return ProjectProfile.model_validate_json(row["profile_json"])
+        profile = ProjectProfile.model_validate_json(row["profile_json"])
+        state = RunState.model_validate_json(row["state_json"])
+        if (state.session_id != session_id or state.revision != row["revision"]
+                or state.profile_digest != profile_digest(profile)):
+            raise StateConflict("Stored profile or session binding mismatch")
+        return profile
 
     def save(self, state: RunState, *, expected_revision: int, outcome: str,
              report: VerificationReport | None = None) -> RunState:
@@ -128,6 +138,8 @@ class StateStore:
             if row is None or row["revision"] != expected_revision:
                 raise StateConflict("Session revision changed or session is missing")
             prior = RunState.model_validate_json(row["state_json"])
+            if prior.session_id != state.session_id or prior.revision != expected_revision:
+                raise StateConflict("Stored session identity or revision mismatch")
             for field in ("schema_version", "session_id", "task_id", "project_id",
                           "original_commit", "worktree_id", "profile_digest"):
                 if getattr(state, field) != getattr(prior, field):

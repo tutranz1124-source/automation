@@ -103,3 +103,27 @@ def test_dangerous_config_rejected(fixture_repo):
     with pytest.raises(GitError):
         manager.create(root)
     assert not (root / ".git" / "local-ai-orchestrator.lock").exists()
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_hidden_index_rejected(fixture_repo, flag):
+    root, manager = fixture_repo
+    workspace = manager.create(root)
+    git(workspace.path, "update-index", flag, "src/a.txt")
+    (workspace.path / "src/a.txt").write_text("hidden mutation")
+    assert git(workspace.path, "status", "--porcelain") == b""
+    with pytest.raises(GitError):
+        manager.git.clean(workspace.path, include_ignored=True)
+    with pytest.raises(GitError):
+        manager.release_clean(workspace)
+    assert (workspace.path / "src/a.txt").read_text() == "hidden mutation"
+
+
+def test_mismatched_worktree_backlink(fixture_repo):
+    root, manager = fixture_repo
+    workspace = manager.create(root)
+    marker = root / ".git" / "worktrees" / workspace.lock_token / "gitdir"
+    marker.write_text(str(root / ".git") + "\n", encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        manager.assert_owned(workspace)
+    assert workspace.path.exists()

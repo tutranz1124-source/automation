@@ -2,7 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
-from .paths import reject_redirect
+from .paths import validate_db_path
 
 
 class ExecutionLogs:
@@ -10,7 +10,7 @@ class ExecutionLogs:
         self.path = path
 
     def _connect(self):
-        reject_redirect(self.path)
+        validate_db_path(self.path)
         db = sqlite3.connect(self.path, timeout=5)
         db.execute("PRAGMA synchronous=FULL")
         return db
