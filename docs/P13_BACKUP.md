@@ -1,0 +1,19 @@
+# P13 backup design
+
+## Scope and guarantees
+
+The first deliverable is an offline inventory, not a backup or a restore. The operator must stop all orchestrator, provider, runner and repository writers. No live cross-database transaction or process shutdown proof exists. Reuse update preflight and accepted-checkpoint ownership validation; do not instantiate an engine or initialize missing storage during inventory.
+
+The supported recoverable unit will consist of the state database (profiles, sessions, events, reports, evidence, provider and release records), artifact receipt database, execution log database, and Git objects for each session's original and last accepted commit on the retained automation branch. A completed release retains its branch. A paused workspace must match its accepted commit and be clean, including ignored files. Git worktree metadata contains absolute links to the original repository and runtime, so blindly copying the worktree directory is not a portable restore. Original repository identity is path-bound; future restore must explicitly handle that rather than rewrite session IDs silently.
+
+## Proposed backup format
+
+A fresh private destination outside runtime and target repositories. Versioned manifest with schema/application identity, per-file size/hash, per-session revision and original/accepted commit, and verified self-contained Git bundles. No automatic export or upload. Bundles may include sensitive repository history. Database copies and bundles are unencrypted unless protected by the operator's storage. Reject unexpected files, unsafe paths, sidecars, unresolved operations and shallow or incomplete Git history. Recheck fingerprints and refs before publication; no success manifest on partial failure. Exact same-account process exclusion is an operator requirement, not an enforced global lock.
+
+## Restore boundary
+
+First verify content and extract into a separate recovery location; never overwrite a live runtime, existing repository or retained branch. Do not treat metadata readiness or checksum equality as proof of restore. Preserve original evidence; require deliberate compatibility and path-binding review. Until reconstruction of a managed worktree is supported, backup recovery means access to verified databases and Git commits, not resuming arbitrary relocated sessions.
+
+## Deliberate exclusions
+
+Inbox inputs, scratch and interrupted evidence may be valuable; preserve separately for incident recovery, not automatic deletion. Uncommitted/ignored source, unrelated refs, remote changes, credentials, environment files and provider state are outside checkpoint coverage. Full project disaster recovery remains separate. No cloud, auto-retention or automatic cleanup.

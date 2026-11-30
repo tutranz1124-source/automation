@@ -69,6 +69,10 @@ A Git checkout is the recommended installation because it preserves the exact co
 
 No installer, application update daemon, public release tag or automatic runtime migration approval is added. Source snapshots are temporary CI artifacts, not a stable release declaration.
 
+### Backup inventory (offline)
+
+Run `start.bat backup-plan --confirm-stopped` only after stopping all runtime and target repository writers. It checks the database scope and verifies each paused or terminal session against its retained Git checkpoint. The local report contains repository paths and commit identities; keep it private. It creates no backup and does not prove restoration or process shutdown. See [P13 backup design](docs/P13_BACKUP.md).
+
 ## Local dashboard
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
