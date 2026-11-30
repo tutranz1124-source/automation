@@ -38,7 +38,7 @@ class Git:
             "GIT_ATTR_NOSYSTEM": "1", "LC_ALL": "C",
         })
 
-    def run(self, cwd: Path, *args: str) -> bytes:
+    def run(self, cwd: Path, *args: str, data: bytes | None = None) -> bytes:
         if any(self.hooks_dir.iterdir()):
             raise GitError("Hooks directory is no longer empty")
         try:
@@ -46,7 +46,7 @@ class Git:
                 [str(self.executable), "-c", f"core.hooksPath={self.hooks_dir}",
                  "-c", "core.fsmonitor=false", "-c", f"core.attributesFile={os.devnull}",
                  "-c", "protocol.allow=never", "-C", str(cwd), *args],
-                env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                env=self.env, input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, timeout=60, check=False, shell=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
