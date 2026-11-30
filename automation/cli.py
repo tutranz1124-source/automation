@@ -33,6 +33,9 @@ def main(argv=None) -> int:
     sub.add_parser("init", help="Initialize local runtime and database")
     serve = sub.add_parser("serve", help="Launch private loopback dashboard")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--codex-executable", type=Path)
+    serve.add_argument("--codex-home", type=Path)
+    serve.add_argument("--confirm-provider-tested", action="store_true")
     validate = sub.add_parser("validate-profile", help="Validate profile shape without executing anything")
     validate.add_argument("profile", type=Path)
     start = sub.add_parser("start", help="Create worktree and run baseline for a trusted project")
@@ -114,7 +117,15 @@ def main(argv=None) -> int:
             engine = build_engine(runtime)
             if args.command == "serve":
                 from .dashboard import serve as serve_dashboard
-                serve_dashboard(engine, args.port)
+                transport = None
+                if args.codex_executable or args.codex_home or args.confirm_provider_tested:
+                    if not (args.codex_executable and args.codex_home and args.confirm_provider_tested):
+                        raise ValueError("All Codex dashboard launch options are required")
+                    from .codex_provider import CodexTransport
+                    transport = CodexTransport.create(args.codex_executable, args.codex_home,
+                                                      engine.verifier.scratch_root)
+                serve_dashboard(engine, args.port, codex_transport=transport,
+                                provider_tested=args.confirm_provider_tested)
             elif args.command == "start":
                 state = engine.start(load_profile(args.profile), confirmed=args.approve_trusted,
                                      task_text=load_task(args.task_file))

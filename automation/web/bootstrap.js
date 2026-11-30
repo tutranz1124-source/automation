@@ -10,6 +10,7 @@
   verification:{mode:'blocked',commands:[{name:'test',argv:['python','-m','pytest','-p','no:cacheprovider'],required:true}]},
   security:{require_network_denial:true,redact_secrets:true,protected_paths:['.git','.env','.env.*','*.pem','*.key']},provider:{type:'manual_bridge'}
  };
+ let batchInfo={enabled:false,active:null}, batchReview=null;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
  const active=new Set(['COLLECTING_CONTEXT','VALIDATING_PATCH','CHECKPOINT_CREATED','APPLYING','VERIFYING','ACCEPTING','ROLLING_BACK','REPORTING']);
@@ -27,7 +28,7 @@
   return response.json();
  }
  function controls(){
-  const ready=connected&&!busy, waiting=state?.state==='WAITING_FOR_PROVIDER', paused=state?.state==='PAUSED';
+  const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER', paused=state?.state==='PAUSED';
   $('start').disabled=!ready||!$('start-approval').checked||$('policy').value!=='trusted_project';
   $('new-session').disabled=!ready;
   $('generate').disabled=!ready||!waiting||!profile;
@@ -36,6 +37,13 @@
   $('load-feedback').disabled=!ready||!state||state.iteration<1;
   $('inspect').disabled=!ready||!state;
   $('provider-attempts').disabled=!ready||!state;
+  const enabled=ready&&waiting&&!!profile&&batchInfo.enabled;
+  $('batch-preview').disabled=!enabled;
+  $('batch-run').disabled=!enabled||!batchReview||!$('batch-provider-approval').checked||!$('batch-trusted-approval').checked;
+  $('batch-stop').disabled=!connected||!batchInfo.active||batchInfo.active.session_id!==selected||batchInfo.active.stop_requested;
+  for(const id of ['batch-calls','batch-note','batch-provider-approval','batch-trusted-approval'])$(id).disabled=!enabled;
+  const job=batchInfo.active;
+  $('batch-status').textContent=job?(job.session_id===selected?(job.stop_requested?'Stop requested':'Running')+' · '+job.finished_iterations+'/'+job.max_calls:'Another session is running'):batchInfo.enabled?'Available · experimental':'Disabled at server launch';
   document.querySelectorAll('[data-control]').forEach(btn=>{
    const action=btn.dataset.control;
    btn.disabled=!ready||!state||!(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
@@ -44,7 +52,11 @@
   for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','start-approval','close-create'])$(id).disabled=busy;
  }
  function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';controls();}
+ function invalidateBatch(){
+  batchReview=null;$('batch-prompt').value='';$('batch-provider-approval').checked=false;$('batch-trusted-approval').checked=false;controls();
+ }
  function clearContext(){
+  $('batch-note').value='';$('batch-calls').value='1';invalidateBatch();
   invalidate();$('envelope').value='';$('patch').value='';$('include').value='';$('prompt-output').value='';
   $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
  }
@@ -73,7 +85,7 @@
   if(!rows.length){const p=document.createElement('p');p.className='muted';p.textContent='No sessions yet.';parent.append(p);}
  }
  function renderState(value){
-  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){invalidate();$('prompt-output').value='';}
+  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){invalidate();invalidateBatch();$('prompt-output').value='';}
   $('state').textContent=value.state.replaceAll('_',' ');$('state').dataset.tone=['FAILED','RECOVERY_REQUIRED','CANCELLED'].includes(value.state)?'warn':'normal';
   $('iteration').textContent=value.iteration+(profile?' / '+profile.profile.execution.max_iterations:'');$('failures').textContent=value.consecutive_failures;
   $('checkpoint').textContent=value.last_accepted_commit.slice(0,9);$('checkpoint').title=value.last_accepted_commit;
@@ -89,12 +101,12 @@
  }
  async function refresh(){
   if(refreshing)return;refreshing=true;const g=generation;
-  try{const rows=await api('/sessions');connected=true;$('connection').textContent='Local · connected';renderList(rows);
+  try{const [rows,info]=await Promise.all([api('/sessions'),api('/automation')]);batchInfo=info;connected=true;$('connection').textContent='Local · connected';renderList(rows);
    if(selected&&g===generation){const id=selected;const value=await api('/sessions/'+id);if(g===generation&&selected===id&&(!state||value.revision>=state.revision))renderState(value);}
   }catch(e){$('connection').textContent='Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;controls();}
  }
  async function action(fn){
-  if(busy||!connected)return;busy=true;controls();renderList(lastRows);message('Working locally…');
+  if(busy||!connected||batchInfo.active)return;busy=true;controls();renderList(lastRows);message('Working locally…');
   try{await fn();message('Operation finished. Review current session state.');}
   catch(e){message(e.message+' — inspect the session before retrying.');}
   finally{busy=false;controls();await refresh();}
@@ -135,6 +147,34 @@
   const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});renderState(result.state);$('feedback-output').textContent=pretty(result.feedback);$('envelope').value='';$('patch').value='';
  });
  $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');$('feedback-output').textContent=pretty(await api('/sessions/'+selected+'/feedback/'+i));});
+ for(const id of ['include','batch-note','batch-calls'])$(id).addEventListener('input',invalidateBatch);
+ $('batch-provider-approval').onchange=controls;$('batch-trusted-approval').onchange=controls;
+ $('batch-preview').onclick=()=>action(async()=>{
+  invalidateBatch();
+  const id=selected,revision=state.revision,include=lines($('include').value),diagnostic_note=$('batch-note').value,max_calls=Number($('batch-calls').value);
+  if(!Number.isInteger(max_calls)||max_calls<1||max_calls>10)throw Error('Choose 1–10 calls.');
+  const result=await api('/sessions/'+id+'/automation/preview',{include,diagnostic_note});
+  if(id!==selected||revision!==state.revision||result.revision!==revision||result.profile_digest!==profile.digest)throw Error('Session changed; review again.');
+  batchReview={id,include,diagnostic_note,max_calls,expected_revision:revision,approved_profile_digest:result.profile_digest,reviewed_prompt_digest:result.prompt_digest};
+  $('batch-prompt').value=result.prompt;
+ });
+ $('batch-run').onclick=()=>action(async()=>{
+  const r=batchReview;
+  if(!r||r.id!==selected||r.expected_revision!==state.revision||r.approved_profile_digest!==profile.digest||!$('batch-provider-approval').checked||!$('batch-trusted-approval').checked)throw Error('Review and authorize the current batch.');
+  if(!window.confirm('Start up to '+r.max_calls+' Codex calls? Selected source may be sent to Codex and verified code runs locally with your permissions.'))throw Error('Batch cancelled locally.');
+  const {id,...body}=r;
+  invalidateBatch();
+  const result=await api('/sessions/'+id+'/automation/run',{...body,approve_provider:true,approve_trusted:true});
+  if(id===selected&&(!state||result.state.revision>=state.revision))renderState(result.state);
+ });
+ $('batch-stop').onclick=async()=>{
+  const job=batchInfo.active;
+  if(!job||job.session_id!==selected||job.stop_requested)return;
+  $('batch-stop').disabled=true;
+  try{await api('/sessions/'+job.session_id+'/automation/stop',{job_id:job.job_id});message('Stop requested. Current safe operation may finish.');}
+  catch(e){message(e.message);}
+  finally{await refresh();}
+ };
  $('provider-attempts').onclick=()=>action(async()=>{$('attempt-output').textContent=pretty(await api('/sessions/'+selected+'/provider-attempts'));});
  $('inspect').onclick=()=>action(async()=>{const result=await api('/sessions/'+selected+'/inspect');$('inspect-note').textContent=result.recovery_note+'\nBranch: '+result.expected_branch+'\nWorktree: '+result.expected_worktree;const parent=$('events');parent.replaceChildren();for(const event of [...result.events].reverse()){const node=document.createElement('div');node.className='event';node.textContent=event.new_state+' · '+event.outcome;const small=document.createElement('small');small.textContent=event.created_at+' · revision '+event.revision;node.append(small);parent.append(node);}});
  document.querySelectorAll('[data-control]').forEach(btn=>btn.onclick=()=>action(async()=>{const name=btn.dataset.control;if(['release','cancel'].includes(name)&&!window.confirm(name==='release'?'Remove only the clean managed worktree? Checkpoint branch is retained.':'Cancel this waiting or paused session?'))throw Error('Cancelled locally.');const result=await api('/sessions/'+selected+'/control/'+name,name==='release'?{confirm:true}:{});if(name!=='release')renderState(result);else $('inspect-note').textContent='Released worktree; retained '+result.retained_branch;invalidate();}));

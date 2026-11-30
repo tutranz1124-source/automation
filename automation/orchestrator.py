@@ -216,6 +216,8 @@ class Orchestrator:
                 raise ValueError("Provider wait expired")
             workspace = self._assert_clean_or_recover(state, profile)
             self.verifier._check_approval(profile, state, approval, workspace)
+            if cancelled():
+                raise ExecutionBlocked("Cancelled before patch operation")
             state = self._move(state, "VALIDATING_PATCH", "response_received",
                                iteration=envelope.iteration)
             try:

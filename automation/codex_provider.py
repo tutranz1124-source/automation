@@ -255,7 +255,8 @@ def assert_provider_idle(store, session_id):
 
 def run_batch(engine, session_id: str, transport, *, include: list[str],
               max_calls: int, approved: bool, approval, cancelled=lambda: False,
-              on_iteration=lambda state, report: None, compatibility_confirmed=False):
+              on_iteration=lambda state, report: None, compatibility_confirmed=False,
+              expected_revision=None, reviewed_prompt_digest=None, diagnostic_note=""):
     """Bounded synchronous automation; no daemon, no hidden retries."""
     if approved is not True or not 1 <= max_calls <= 10:
         raise ValueError("Explicit provider consent and 1–10 calls required")
@@ -267,13 +268,20 @@ def run_batch(engine, session_id: str, transport, *, include: list[str],
     # Separate provider lock avoids simultaneous automatic batches in this runtime.
     # Manual controls may still change the session; revision checks reject stale results.
     with session_lock(engine.lock_dir / "codex-provider.guard"):
-        for _ in range(max_calls):
+        next_revision = expected_revision
+        for index in range(max_calls):
             if cancelled():
                 break
             state = engine.store.get(session_id)
+            if next_revision is not None and state.revision != next_revision:
+                raise ProviderStopped("Session changed outside this batch")
             if state.state != "WAITING_FOR_PROVIDER" or state.iteration >= profile.execution.max_iterations:
                 break
-            request = prepare_request(engine, session_id, include)
+            request = prepare_request(engine, session_id, include, diagnostic_note if index == 0 else "")
+            if next_revision is not None and request.revision != next_revision:
+                raise ProviderStopped("Session changed during context preparation")
+            if index == 0 and reviewed_prompt_digest is not None and request.prompt_digest != reviewed_prompt_digest:
+                raise ProviderStopped("Reviewed prompt changed")
             with engine._exclusive(session_id):
                 current = engine.store.get(session_id)
                 if current.revision != request.revision or current.profile_digest != request.profile_digest:
@@ -290,6 +298,8 @@ def run_batch(engine, session_id: str, transport, *, include: list[str],
                 remaining = int(profile.execution.provider_timeout_seconds - max(0, age))
                 if remaining < 1:
                     raise ProviderStopped("Provider wait expired")
+                if cancelled():
+                    break
                 ledger.claim(request)
             try:
                 if isinstance(transport, CodexTransport) and not preflight_done:
@@ -315,6 +325,7 @@ def run_batch(engine, session_id: str, transport, *, include: list[str],
                 ledger.finish(request, "stopped")
                 raise
             ledger.finish(request, "submitted")
+            next_revision = state.revision
             on_iteration(state, report)
             if (state.state != "WAITING_FOR_PROVIDER" or report.verification_status == "blocked"
                     or any(check.status in {"timeout", "cancelled", "blocked"} for check in report.checks)):

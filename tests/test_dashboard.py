@@ -116,3 +116,17 @@ def test_submit_revision_is_authoritative():
         assert calls == []
         assert c.post(url, headers=WRITE, json={**body, "expected_revision": 3}).status_code == 422
         assert calls == [3]
+
+
+def test_automation_disabled_by_default(client):
+    assert client.get("/api/automation", headers=AUTH).json() == {"enabled": False, "active": None}
+    url = "/api/sessions/" + "a"*32 + "/automation/preview"
+    assert client.post(url, headers=WRITE, json={"include": []}).status_code == 409
+    assert client.post(url, headers=AUTH, json={"include": []}).status_code == 403
+    assert client.get("/api/automation").status_code == 401
+
+
+def test_automation_requires_server_attestation():
+    app = create_app(SimpleNamespace(), token=TOKEN, codex_transport=object())
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as c:
+        assert c.get("/api/automation", headers=AUTH).json()["enabled"] is False

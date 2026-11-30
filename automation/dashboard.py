@@ -25,6 +25,8 @@ from .manual_bridge import MAX_CONTEXT_FILES, prepare_prompt
 from .orchestrator import SessionBusy
 from .patch_engine import RecoveryRequired
 from .verification import ExecutionBlocked
+from .codex_provider import ProviderStopped
+from .batch_control import BatchController
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -48,6 +50,23 @@ class SubmitRequest(Contract):
     # Approval is bound to the exact profile displayed by the local client.
     approved_profile_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     expected_revision: Annotated[int, Field(ge=0)]
+
+
+class BatchPreviewRequest(PromptRequest):
+    diagnostic_note: Annotated[str, Field(max_length=2000)] = ""
+
+
+class BatchRequest(BatchPreviewRequest):
+    max_calls: Annotated[int, Field(ge=1, le=10)]
+    expected_revision: Annotated[int, Field(ge=0)]
+    approved_profile_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    reviewed_prompt_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    approve_provider: bool
+    approve_trusted: bool
+
+
+class StopRequest(Contract):
+    job_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 class ReleaseRequest(Contract):
@@ -80,7 +99,7 @@ async def _call(fn, *args, **kwargs):
         return await run_in_threadpool(fn, *args, **kwargs)
     except KeyError:
         raise HTTPException(404, "Local record not found") from None
-    except (SessionBusy, RecoveryRequired, ExecutionBlocked):
+    except (SessionBusy, RecoveryRequired, ExecutionBlocked, ProviderStopped):
         raise HTTPException(409, "Operation blocked; inspect local session") from None
     except (ValueError, ValidationError):
         raise HTTPException(422, "Operation rejected; check inputs and session state") from None
@@ -93,7 +112,8 @@ def _dump(model):
     return model.model_dump(mode="json")
 
 
-def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI:
+def create_app(engine, *, port: int = 8765, token: str | None = None,
+               codex_transport=None, provider_tested: bool = False) -> FastAPI:
     if not 1024 <= port <= 65535:
         raise ValueError("Choose a local port between 1024 and 65535")
     token = token or secrets.token_urlsafe(32)
@@ -104,6 +124,7 @@ def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI
     app = FastAPI(title="Local Automation Workbench", docs_url=None, redoc_url=None,
                   openapi_url=None)
     app.state.launch_url = origin + "/#token=" + token
+    batches = BatchController(engine, codex_transport if provider_tested is True else None)
 
     @app.middleware("http")
     async def local_boundary(request: Request, call_next):
@@ -163,7 +184,27 @@ def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI
     @app.get("/api/health", dependencies=auth)
     async def health():
         return {"status": "ready", "provider": "manual_bridge",
-                "sandbox_available": False, "experimental": True}
+                "sandbox_available": False, "experimental": True,
+                "automation_enabled": batches.enabled}
+
+    @app.get("/api/automation", dependencies=auth)
+    async def automation_status():
+        return batches.status()
+
+    @app.post("/api/sessions/{session_id}/automation/preview", dependencies=auth)
+    async def automation_preview(session_id: str, request: Request):
+        body = await _body(request, BatchPreviewRequest, 32 * 1024)
+        return await _call(batches.preview, _session(session_id), body.include, body.diagnostic_note)
+
+    @app.post("/api/sessions/{session_id}/automation/run", dependencies=auth)
+    async def automation_run(session_id: str, request: Request):
+        body = await _body(request, BatchRequest, 32 * 1024)
+        return await _call(batches.run, _session(session_id), **body.model_dump())
+
+    @app.post("/api/sessions/{session_id}/automation/stop", dependencies=auth)
+    async def automation_stop(session_id: str, request: Request):
+        body = await _body(request, StopRequest, 1024)
+        return await _call(batches.stop, _session(session_id), body.job_id)
 
     @app.get("/api/sessions", dependencies=auth)
     async def sessions(limit: int = 100):
@@ -257,9 +298,10 @@ def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI
     return app
 
 
-def serve(engine, port: int = 8765):
+def serve(engine, port: int = 8765, *, codex_transport=None, provider_tested=False):
     import uvicorn
-    app = create_app(engine, port=port)
+    app = create_app(engine, port=port, codex_transport=codex_transport,
+                     provider_tested=provider_tested)
     print("Private local dashboard URL (do not share): " + app.state.launch_url, flush=True)
     uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False,
                 access_log=False, workers=1, log_level="warning")

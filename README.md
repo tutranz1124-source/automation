@@ -72,3 +72,13 @@ The paths are examples. Each call uses the existing session's iteration and fail
 Git worktrees and Job Objects are not security sandboxes. No auto-push or merge. Never commit real profiles, task text, patches, logs, credentials or runtime data to this public repository.
 
 Provider attempts: `start.bat provider-attempts SESSION_ID`. If an attempt remains started/uncertain, inspect processes locally; only after confirming they and descendants stopped use `start.bat provider-ack SESSION_ID ITERATION --confirm-stopped`. This does not allow an automatic retry. Live provider launch requires attestation of installed-version permission tests; help/login preflight alone is not a sandbox test. See docs/P7C1_PROVIDER.md.
+
+### Experimental dashboard automation
+
+Manual mode is still the default. Only after installed-version permission tests on disposable projects, launch the dashboard with explicit local paths and attestation:
+
+```bat
+start.bat serve --codex-executable "C:\Tools\codex.exe" --codex-home "C:\Private\codex-automation" --confirm-provider-tested
+```
+
+Review the exact first prompt and authorize both sharing and trusted execution. Select 1–10 calls. Stop Batch requests cooperative cancellation; inspect durable attempt and session state after interruption. An accepted atomic operation may finish. See [P7-C2](docs/P7C2_DASHBOARD.md).
