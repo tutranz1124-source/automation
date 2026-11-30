@@ -42,11 +42,14 @@ def main(argv=None) -> int:
                        help="Explicitly permit trusted project commands with your OS permissions")
     ls = sub.add_parser("list", help="List recent local sessions")
     ls.add_argument("--limit", type=int, default=100)
-    for name in ("status", "inspect", "pause", "resume", "cancel", "release", "prompt", "submit", "feedback"):
+    for name in ("status", "inspect", "pause", "resume", "cancel", "release", "reconcile", "prompt", "submit", "feedback"):
         p = sub.add_parser(name)
         p.add_argument("session")
         if name == "release":
             p.add_argument("--confirm", action="store_true", help="Remove verified clean worktree; retain branch")
+        if name == "reconcile":
+            p.add_argument("--confirm", action="store_true",
+                           help="Confirm interrupted processes stopped; reconcile only proven effects")
         if name == "prompt":
             p.add_argument("--include", action="append", default=[], help="Explicit accepted source path to include")
         if name == "submit":
@@ -150,6 +153,8 @@ def main(argv=None) -> int:
                 _state(engine.resume(args.session))
             elif args.command == "cancel":
                 _state(engine.cancel_waiting(args.session))
+            elif args.command == "reconcile":
+                _state(engine.reconcile(args.session, confirmed=args.confirm))
             elif args.command == "release":
                 _json({"released": True, "retained_branch": engine.release(args.session, confirmed=args.confirm)})
         return 0

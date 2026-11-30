@@ -35,6 +35,7 @@ _EDGES = {
     "ACCEPTING": {"REPORTING"},
     "ROLLING_BACK": {"REPORTING"},
     "REPORTING": {"WAITING_FOR_PROVIDER", "COMPLETED", "FAILED"},
+    "RECOVERY_REQUIRED": {"REPORTING"},
 }
 _ACTIVE = {"INITIALIZED", "COLLECTING_CONTEXT", "VALIDATING_PATCH", "CHECKPOINT_CREATED",
            "APPLYING", "VERIFYING", "ACCEPTING", "ROLLING_BACK", "REPORTING"}
@@ -182,7 +183,7 @@ class Orchestrator:
         )
         state = self._move(state, "REPORTING", "iteration_report", report=report,
                            last_accepted_commit=commit or state.last_accepted_commit,
-                           consecutive_failures=failures)
+                           consecutive_failures=failures, stop_reason=None)
         return self._finish_report(state, report), report
 
     def _finish_report(self, state, report):
@@ -261,7 +262,9 @@ class Orchestrator:
                 if receipt:
                     state = self._move(state, "ACCEPTING", "checkpoint_intent", operation=True)
                     commit = self.patch.accept(workspace, state, profile,
-                                               verified_tree=outcome.verified_tree)
+                                               verified_tree=outcome.verified_tree,
+                                               before_ref_update=lambda commit, tree:
+                                               self.store.record_checkpoint_plan(state, commit, tree))
                 return self._report(state, profile, envelope, digest=digest, applied=applied,
                                     verified="pass", checks=outcome.checks, paths=paths,
                                     commit=commit, success=True)
@@ -330,19 +333,20 @@ class Orchestrator:
                 return self.store.get(session_id)
             raise ValueError("Session is not resumable")
 
+    def reconcile(self, session_id, *, confirmed: bool):
+        """Explicit evidence-only recovery; never replay external operations."""
+        if confirmed is not True:
+            raise ValueError("Confirm all interrupted processes have stopped before reconciliation")
+        from .recovery import reconcile_checkpoint
+        with self._exclusive(session_id):
+            return reconcile_checkpoint(self, session_id)
+
     def release(self, session_id, *, confirmed: bool):
         if confirmed is not True:
             raise ValueError("Explicit release confirmation required")
+        from .recovery import release_workspace
         with self._exclusive(session_id):
-            state = self.store.get(session_id)
-            if state.state not in {"COMPLETED", "FAILED", "CANCELLED"} or state.pending_operation_id:
-                raise ValueError("Only terminal sessions with no pending operation can be released")
-            workspace = self._workspace(state, self.store.get_profile(session_id))
-            if self.manager.git.head(workspace.path) != state.last_accepted_commit:
-                raise RecoveryRequired("Release HEAD mismatch")
-            # Non-forced Git removal; branch and all checkpoints are retained.
-            self.manager.release_clean(workspace)
-            return workspace.branch
+            return release_workspace(self, session_id)
 
     def inspect(self, session_id):
         # Inspection is read-only. A busy session is not mistaken for a crash.
@@ -361,6 +365,7 @@ class Orchestrator:
                 "expected_worktree": str(self.manager.worktrees / state.worktree_id),
                 "expected_branch": "automation/" + state.worktree_id,
                 "receipt": receipt,
+                "release": self.store.get_release(session_id),
                 "events": self.store.history(session_id, limit=1000),
                 "recovery_note": "Inspection does not prove process exit or external side-effect cleanup.",
             }

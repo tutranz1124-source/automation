@@ -125,7 +125,8 @@ class PatchEngine:
         except Exception as exc:
             raise RecoveryRequired("Rollback interrupted or failed") from exc
 
-    def accept(self, workspace, state, profile, *, verified_tree: str):
+    def accept(self, workspace, state, profile, *, verified_tree: str,
+               before_ref_update=lambda commit, tree: None):
         """Caller must supply independently verified tree; P4 owns verification gate."""
         receipt = self._bind(workspace, state, profile, "ACCEPTING")
         if (receipt.status != "staged" or receipt.tree != verified_tree
@@ -137,6 +138,7 @@ class PatchEngine:
                                    "-c", "user.email=automation@localhost.invalid",
                                    "commit-tree", verified_tree, "-p", state.last_accepted_commit,
                                    "-m", "Automation checkpoint")
+            before_ref_update(commit, verified_tree)
             self.git.run(workspace.path, "update-ref", "refs/heads/" + workspace.branch,
                          commit, state.last_accepted_commit)
             if self.git.head(workspace.path) != commit or not self.git.clean(workspace.path, include_ignored=True):

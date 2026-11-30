@@ -11,7 +11,7 @@ from .config import profile_digest, profile_json
 from .contracts import ProjectProfile, RunState, VerificationReport
 from .paths import validate_db_path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED"}
 
 
@@ -81,6 +81,17 @@ class StateStore:
             if version <= 2:
                 db.execute("ALTER TABLE sessions ADD COLUMN task_text TEXT NOT NULL DEFAULT ''")
                 db.execute("PRAGMA user_version=3")
+            if version <= 3:
+                db.execute("""CREATE TABLE checkpoint_plans (
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id),
+                    operation_id TEXT NOT NULL, iteration INTEGER NOT NULL,
+                    commit_sha TEXT NOT NULL, tree_sha TEXT NOT NULL,
+                    PRIMARY KEY(session_id, operation_id))""")
+                db.execute("""CREATE TABLE workspace_releases (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+                    revision INTEGER NOT NULL, branch TEXT NOT NULL,
+                    commit_sha TEXT NOT NULL, status TEXT NOT NULL)""")
+                db.execute("PRAGMA user_version=4")
 
     @staticmethod
     def _event(db, state, prior, outcome, operation_id):
@@ -193,7 +204,10 @@ class StateStore:
                              (session_id, iteration)).fetchone()
         if row is None:
             raise KeyError((session_id, iteration))
-        return VerificationReport.model_validate_json(row["report_json"])
+        report = VerificationReport.model_validate_json(row["report_json"])
+        if report.session_id != session_id or report.iteration != iteration:
+            raise StateConflict("Stored report identity mismatch")
+        return report
 
     def get_task(self, session_id: str) -> str:
         with self.connection() as db:
@@ -208,3 +222,78 @@ class StateStore:
         with self.connection() as db:
             rows = db.execute("SELECT state_json FROM sessions ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
         return [RunState.model_validate_json(row["state_json"]) for row in rows]
+
+
+    def event_state(self, session_id: str, revision: int) -> RunState:
+        with self.connection() as db:
+            row = db.execute("SELECT state_json FROM events WHERE session_id=? AND revision=?",
+                             (session_id, revision)).fetchone()
+        if row is None:
+            raise StateConflict("Required event missing")
+        state = RunState.model_validate_json(row["state_json"])
+        if state.session_id != session_id or state.revision != revision:
+            raise StateConflict("Stored event identity mismatch")
+        return state
+
+    def get_evidence(self, state: RunState) -> dict:
+        import json
+        if state.state != "VERIFYING" or not state.pending_operation_id:
+            raise StateConflict("Verification operation required")
+        with self.connection() as db:
+            row = db.execute("""SELECT iteration,evidence_json FROM verification_evidence
+                WHERE session_id=? AND operation_id=?""",
+                (state.session_id, state.pending_operation_id)).fetchone()
+        if row is None or row["iteration"] != state.iteration:
+            raise StateConflict("Required verification evidence missing")
+        return json.loads(row["evidence_json"])
+
+    def _assert_current(self, db, state):
+        row = db.execute("SELECT revision,state_json FROM sessions WHERE session_id=?",
+                         (state.session_id,)).fetchone()
+        if (row is None or row["revision"] != state.revision
+                or RunState.model_validate_json(row["state_json"]) != state):
+            raise StateConflict("Session changed before durable operation")
+
+    def record_checkpoint_plan(self, state, commit, tree):
+        from .contracts import GitId
+        from pydantic import TypeAdapter
+        for value in (commit, tree):
+            TypeAdapter(GitId).validate_python(value, strict=True)
+        if state.state != "ACCEPTING" or not state.pending_operation_id:
+            raise StateConflict("Checkpoint intent required")
+        with self.connection(write=True) as db:
+            self._assert_current(db, state)
+            db.execute("INSERT INTO checkpoint_plans VALUES (?,?,?,?,?)",
+                       (state.session_id, state.pending_operation_id, state.iteration, commit, tree))
+
+    def get_checkpoint_plan(self, state):
+        with self.connection() as db:
+            row = db.execute("""SELECT iteration,commit_sha,tree_sha FROM checkpoint_plans
+                WHERE session_id=? AND operation_id=?""",
+                (state.session_id, state.pending_operation_id)).fetchone()
+        if row is None or row["iteration"] != state.iteration:
+            raise StateConflict("Durable checkpoint plan missing")
+        return dict(row)
+
+    def get_release(self, session_id):
+        with self.connection() as db:
+            row = db.execute("SELECT revision,branch,commit_sha,status FROM workspace_releases WHERE session_id=?",
+                             (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def begin_release(self, state, branch):
+        if state.state not in TERMINAL or state.pending_operation_id:
+            raise StateConflict("Terminal session required")
+        with self.connection(write=True) as db:
+            self._assert_current(db, state)
+            db.execute("INSERT INTO workspace_releases VALUES (?,?,?,?,?)",
+                       (state.session_id, state.revision, branch, state.last_accepted_commit, "started"))
+
+    def finish_release(self, state, branch):
+        with self.connection(write=True) as db:
+            self._assert_current(db, state)
+            result = db.execute("""UPDATE workspace_releases SET status='completed'
+                WHERE session_id=? AND revision=? AND branch=? AND commit_sha=? AND status='started'""",
+                (state.session_id, state.revision, branch, state.last_accepted_commit))
+            if result.rowcount != 1:
+                raise StateConflict("Release intent mismatch")
