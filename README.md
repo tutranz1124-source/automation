@@ -25,7 +25,7 @@ Run `start.bat` (or `start.bat serve`) after installing updated dependencies, th
 
 ### Dashboard layout
 
-The workbench shows the next action for the selected session, hides inactive workflow forms, keeps optional source and prompt settings in disclosure panels, and summarizes feedback before exposing raw JSON. All execution approvals and recovery controls remain explicit. Runtime storage is an on-demand utility below the session workspace.
+The workbench shows the next action for the selected session, hides inactive workflow forms, keeps optional source and prompt settings in disclosure panels, and summarizes feedback before exposing raw JSON. All execution approvals and recovery controls remain explicit. Runtime storage is an on-demand utility below the session workspace. Switching away from unsaved task settings requires confirmation; feedback is bound to the selected report iteration. Lightweight JavaScript interaction checks run in CI without a browser dependency.
 
 ### Reuse recent project settings
 
