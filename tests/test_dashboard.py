@@ -90,3 +90,29 @@ def test_ui_assets(client):
     for field in ("new-session", "start-approval", "submit-approval", "preview-patch", "feedback-output"):
         assert f'id="{field}"' in page
     assert client.get("/web/../dashboard.py").status_code == 404
+
+
+def test_submit_revision_is_authoritative():
+    from automation.config import load_profile, profile_digest
+    from pathlib import Path
+    profile = load_profile(Path(__file__).resolve().parents[1] / "config/example.yaml")
+    session = "a" * 32
+    calls = []
+
+    def submit(*args, **kwargs):
+        calls.append(kwargs["expected_revision"])
+        raise ValueError("Session revision changed")
+
+    engine = SimpleNamespace(store=SimpleNamespace(get_profile=lambda s: profile),
+                             approve=lambda s, confirmed: object(), submit=submit)
+    body = {"envelope": {"schema_version": 1, "session_id": session, "task_id": "task",
+            "iteration": 1, "base_commit": "b"*40, "decision": "DONE", "summary": "done",
+            "artifact_type": "none", "artifact_reference": None, "expected_files": []},
+            "approve_trusted": True, "approved_profile_digest": profile_digest(profile)}
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = f"/api/sessions/{session}/submit"
+        assert c.post(url, headers=WRITE, json=body).status_code == 422
+        assert calls == []
+        assert c.post(url, headers=WRITE, json={**body, "expected_revision": 3}).status_code == 422
+        assert calls == [3]

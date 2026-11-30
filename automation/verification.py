@@ -64,9 +64,12 @@ def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) 
             found = Path(resolved)
         else:
             raise ExecutionBlocked("Executable must be absolute or a bare name")
-        executable = found.resolve(strict=True)
+        # Preserve a venv's invocation path: resolving its python symlink
+        # changes sys.prefix and can silently run tests in the wrong environment.
+        executable = Path(os.path.abspath(found))
+        resolved_executable = executable.resolve(strict=True)
         origin = Path(profile.project.root).resolve(strict=True)
-        if executable.is_relative_to(origin) or found.absolute().is_relative_to(origin):
+        if resolved_executable.is_relative_to(origin) or executable.is_relative_to(origin):
             raise ExecutionBlocked("Executables inside target origin are not approved")
         if os.name == "nt" and executable.suffix.casefold() != ".exe":
             raise ExecutionBlocked("Windows requires a native executable")
@@ -241,6 +244,8 @@ class VerificationEngine:
                     or not approved.executable.is_absolute()
                     or approved.executable.is_relative_to(workspace.path)
                     or approved.executable.is_relative_to(workspace.origin)
+                    or approved.executable.resolve(strict=True).is_relative_to(workspace.path)
+                    or approved.executable.resolve(strict=True).is_relative_to(workspace.origin)
                     or _hash_file(approved.executable) != approved.executable_digest):
                 raise ExecutionBlocked("Approved command changed")
         return approval.commands

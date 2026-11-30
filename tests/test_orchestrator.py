@@ -109,3 +109,17 @@ def test_explicit_approval(controller):
     _, engine, profile = controller
     with pytest.raises(ExecutionBlocked):
         engine.start(profile, confirmed=False)
+
+
+def test_expected_revision_rejected_after_pause_resume(controller):
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    approval = engine.approve(state.session_id, confirmed=True)
+    envelope, data = response(state, "original", "next")
+    engine.pause(state.session_id)
+    resumed = engine.resume(state.session_id)
+    assert resumed.revision > state.revision
+    with pytest.raises(ValueError, match="revision changed"):
+        engine.submit(state.session_id, envelope, data, approval,
+                      expected_revision=state.revision)
+    assert engine.store.get(state.session_id) == resumed

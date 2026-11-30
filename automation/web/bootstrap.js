@@ -83,7 +83,7 @@
  async function select(id){
   if(busy||!idOk(id))return;
   const g=++generation;selected=id;state=null;profile=null;clearContext();$('create').hidden=true;$('empty').hidden=true;$('detail').hidden=false;$('session-title').textContent='Session '+id.slice(0,8);$('session-task').textContent='Loading…';$('frozen-profile').textContent='';renderList(lastRows);controls();
-  try{const [s,p]=await Promise.all([api('/sessions/'+id),api('/sessions/'+id+'/profile')]);if(g!==generation)return;profile=p;$('session-title').textContent=p.profile.project.name;$('session-task').textContent=p.task||'';$('frozen-profile').textContent=pretty(p.profile);renderState(s);}
+  try{const [s,p]=await Promise.all([api('/sessions/'+id),api('/sessions/'+id+'/profile')]);if(g!==generation)return;profile=p;$('session-title').textContent=p.profile.project.name;$('session-task').textContent=p.task||'';$('frozen-profile').textContent=pretty(p.profile);renderState(state&&state.revision>s.revision?state:s);}
   catch(e){if(g===generation)message(e.message);}
  }
  async function refresh(){
@@ -119,18 +119,19 @@
  $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));
  $('envelope').onchange=invalidate;$('patch').onchange=invalidate;
  $('preview-patch').onclick=()=>action(async()=>{
-  invalidate();const envelope=await readJson($('envelope').files[0],262144);const file=$('patch').files[0];
+  invalidate();const revision=state.revision;const session=selected;const envelope=await readJson($('envelope').files[0],262144);const file=$('patch').files[0];
   if(!envelope||envelope.session_id!==selected||envelope.task_id!==state.task_id||envelope.iteration!==state.iteration+1||envelope.base_commit!==state.last_accepted_commit)throw Error('Response does not match the current session, iteration or checkpoint.');
   let bytes=null,preview='';
   if(envelope.artifact_type==='none'){if(file||envelope.decision!=='DONE')throw Error('No-patch response must be DONE without a patch.');}
   else{if(envelope.artifact_type!=='unified_diff'||!file||file.name!==envelope.artifact_reference||file.size>profile.profile.execution.max_patch_bytes)throw Error('Select the matching patch within the profile size limit.');bytes=new Uint8Array(await file.arrayBuffer());preview=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
-  reviewed={envelope,bytes,session:selected,digest:profile.digest,revision:state.revision};
+  if(selected!==session||state.revision!==revision||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
+  reviewed={envelope,bytes,session,digest:profile.digest,revision};
   $('patch-preview').textContent=pretty(envelope)+'\n\n'+preview;
  });
  function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
  $('submit').onclick=()=>action(async()=>{
   if(!reviewed||reviewed.session!==selected||reviewed.revision!==state.revision||reviewed.digest!==profile.digest||!$('submit-approval').checked)throw Error('Review the current response and approval again.');
-  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest});renderState(result.state);$('feedback-output').textContent=pretty(result.feedback);$('envelope').value='';$('patch').value='';
+  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});renderState(result.state);$('feedback-output').textContent=pretty(result.feedback);$('envelope').value='';$('patch').value='';
  });
  $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');$('feedback-output').textContent=pretty(await api('/sessions/'+selected+'/feedback/'+i));});
  $('inspect').onclick=()=>action(async()=>{const result=await api('/sessions/'+selected+'/inspect');$('inspect-note').textContent=result.recovery_note+'\nBranch: '+result.expected_branch+'\nWorktree: '+result.expected_worktree;const parent=$('events');parent.replaceChildren();for(const event of [...result.events].reverse()){const node=document.createElement('div');node.className='event';node.textContent=event.new_state+' · '+event.outcome;const small=document.createElement('small');small.textContent=event.created_at+' · revision '+event.revision;node.append(small);parent.append(node);}});

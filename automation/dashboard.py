@@ -46,7 +46,8 @@ class SubmitRequest(Contract):
     patch_base64: str | None = None
     approve_trusted: bool
     # Approval is bound to the exact profile displayed by the local client.
-    approved_profile_digest: str
+    approved_profile_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    expected_revision: Annotated[int, Field(ge=0)]
 
 
 class ReleaseRequest(Contract):
@@ -227,7 +228,8 @@ def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI
         if (body.envelope.artifact_type == "none") != (patch is None):
             raise HTTPException(422, "Artifact payload mismatch")
         approval = await _call(engine.approve, session_id, confirmed=True)
-        state, report = await _call(engine.submit, session_id, body.envelope, patch, approval)
+        state, report = await _call(engine.submit, session_id, body.envelope, patch, approval,
+                                    expected_revision=body.expected_revision)
         return {"state": _dump(state), "feedback": json.loads(provider_feedback(report))}
 
     @app.post("/api/sessions/{session_id}/control/{action}", dependencies=auth)

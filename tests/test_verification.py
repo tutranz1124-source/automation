@@ -107,3 +107,23 @@ def test_candidate_mutation_blocks_acceptance(context, tmp_path):
     assert outcome.verified_tree is None
     assert not outcome.candidate_intact
     assert (workspace.path / "src/a.txt").read_text() == "unexpected"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX venv interpreter symlink")
+def test_approval_preserves_virtualenv(context, tmp_path):
+    import venv
+    _, workspace, profile, state, _, _ = context
+    directory = tmp_path / "isolated-venv"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(directory)
+    exe = directory / "bin" / "python"
+    raw = trusted(profile, "import sys; print(sys.prefix)").model_dump()
+    raw["verification"]["commands"][0]["argv"][0] = str(exe)
+    profile = ProjectProfile.model_validate(raw)
+    approval = approve_local(profile, state.session_id, confirmed=True)
+    assert approval.commands[0].executable == exe
+    scratch = tmp_path / "venv-scratch"
+    scratch.mkdir()
+    result = run_trusted_posix(approval.commands[0], workspace.path, scratch,
+                               timeout=10, max_bytes=1024)
+    assert result.status == "pass"
+    assert result.log.decode().strip() == str(directory)
