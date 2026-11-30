@@ -112,7 +112,7 @@ class StateStore:
         state = RunState.model_validate({**state.model_dump(), "updated_at": utc_now()})
         with self.connection(write=True) as db:
             db.execute("INSERT INTO sessions (session_id, revision, profile_json, state_json, task_text) VALUES (?, ?, ?, ?, ?)", (
-                state.session_id, 0, profile_json(profile), state.model_dump_json(), task_text)
+                state.session_id, 0, profile_json(profile), state.model_dump_json(), task_text
             ))
             self._event(db, state, None, "created", None)
         return state

@@ -23,16 +23,23 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install
+        id: install
         run: python -m pip install -e ".[dev]"
       - name: Dependency consistency
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m pip check
       - name: Disposable environment probe
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m automation doctor --probe-runner
       - name: Python syntax
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m compileall -q automation tests
       - name: JavaScript syntax
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node --check automation/web/bootstrap.js
       - name: Offline three-iteration acceptance fixture
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m automation demo
       - name: Regression tests (disposable fixtures only)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m pytest -q
