@@ -27,16 +27,21 @@ class ArtifactStore:
         self.path = path
 
     @contextmanager
-    def _db(self):
+    def _db(self, *, write=True):
         validate_db_path(self.path)
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         try:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            if write:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+            else:
+                db.execute("PRAGMA query_only=ON")
             yield db
-            db.commit()
+            if write:
+                db.commit()
         except BaseException:
-            db.rollback()
+            if write:
+                db.rollback()
             raise
         finally:
             db.close()
@@ -83,7 +88,8 @@ class ArtifactStore:
             return self._load(db, envelope.session_id, envelope.iteration)
 
     def get(self, session: str, iteration: int) -> Receipt:
-        with self._db() as db:
+        # A single SELECT observes a committed snapshot without reserving a writer lock.
+        with self._db(write=False) as db:
             return self._load(db, session, iteration)
 
     def transition(self, session: str, iteration: int, expected: str, new: str,

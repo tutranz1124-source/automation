@@ -99,7 +99,8 @@ async def _raw_json(request: Request, limit):
 async def _body(request: Request, model, limit=MAX_JSON_BYTES):
     raw = await _raw_json(request, limit)
     try:
-        return model.model_validate(decode_json_object(raw))
+        # Large patch bodies must not monopolize the async request loop.
+        return await run_in_threadpool(lambda: model.model_validate(decode_json_object(raw)))
     except (ValidationError, ValueError, RecursionError):
         # Validation errors may contain actual source code, tokens or paths.
         raise HTTPException(422, "Invalid request") from None
@@ -323,7 +324,7 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
             if len(body.patch_base64) > ((limit + 2) // 3) * 4:
                 raise HTTPException(413, "Patch too large")
             try:
-                patch = base64.b64decode(body.patch_base64, validate=True)
+                patch = await run_in_threadpool(base64.b64decode, body.patch_base64, validate=True)
             except (ValueError, binascii.Error):
                 raise HTTPException(422, "Invalid patch encoding") from None
             if len(patch) > limit:

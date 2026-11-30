@@ -240,3 +240,28 @@ def test_manual_response_preview_is_read_only():
         assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": {**patched, "expected_files": ["src/b.txt"]}, "patch": patch}).status_code == 422
         assert c.post(url, headers=WRITE, json={**patched, "expected_files": ["src/.env"]}).status_code == 422
         assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": patched, "patch": "not a patch"}).status_code == 422
+
+
+def test_body_validation_uses_worker_thread():
+    import asyncio
+    import threading
+    from automation.dashboard import _body
+
+    class Request:
+        headers = {"content-type": "application/json"}
+
+        async def stream(self):
+            yield b'{"sample":true}'
+
+    class Model:
+        @staticmethod
+        def model_validate(value):
+            return value, threading.get_ident()
+
+    async def check():
+        event_loop_thread = threading.get_ident()
+        value, worker_thread = await _body(Request(), Model, 1024)
+        assert value == {"sample": True}
+        assert worker_thread != event_loop_thread
+
+    asyncio.run(check())
