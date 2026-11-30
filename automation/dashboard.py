@@ -23,7 +23,9 @@ from .json_boundary import decode_json_object
 from .store import StateConflict
 from .contracts import Contract, PatchEnvelope, ProjectProfile
 from .feedback import provider_feedback
-from .manual_bridge import MAX_CONTEXT_FILES, prepare_prompt
+from .manual_bridge import MAX_CONTEXT_FILES, MAX_ENVELOPE_BYTES, prepare_prompt
+from .providers import StructuredJSONCodec, MAX_BUNDLE_BYTES, _assert_binding
+from .patches import parse_patch, validate_scope
 from .orchestrator import SessionBusy
 from .patch_engine import RecoveryRequired
 from .verification import ExecutionBlocked
@@ -43,6 +45,10 @@ class StartRequest(Contract):
 
 class PromptRequest(Contract):
     include: Annotated[list[str], Field(max_length=MAX_CONTEXT_FILES)] = []
+
+
+class ManualPromptRequest(PromptRequest):
+    bundle: bool = False
 
 
 class SubmitRequest(Contract):
@@ -79,7 +85,7 @@ class ReconcileRequest(ReleaseRequest):
     expected_revision: Annotated[int, Field(ge=0)]
 
 
-async def _body(request: Request, model, limit=MAX_JSON_BYTES):
+async def _raw_json(request: Request, limit):
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected application/json")
     raw = bytearray()
@@ -87,8 +93,13 @@ async def _body(request: Request, model, limit=MAX_JSON_BYTES):
         if len(chunk) > limit - len(raw):
             raise HTTPException(413, "Request too large")
         raw.extend(chunk)
+    return bytes(raw)
+
+
+async def _body(request: Request, model, limit=MAX_JSON_BYTES):
+    raw = await _raw_json(request, limit)
     try:
-        return model.model_validate(decode_json_object(bytes(raw)))
+        return model.model_validate(decode_json_object(raw))
     except (ValidationError, ValueError, RecursionError):
         # Validation errors may contain actual source code, tokens or paths.
         raise HTTPException(422, "Invalid request") from None
@@ -263,8 +274,38 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
 
     @app.post("/api/sessions/{session_id}/prompt", dependencies=auth)
     async def prompt(session_id: str, request: Request):
-        body = await _body(request, PromptRequest, 32 * 1024)
-        return {"prompt": await _call(prepare_prompt, engine, _session(session_id), body.include)}
+        body = await _body(request, ManualPromptRequest, 32 * 1024)
+        return {"prompt": await _call(prepare_prompt, engine, _session(session_id), body.include,
+                                      bundle=body.bundle)}
+
+    @app.post("/api/sessions/{session_id}/response/preview", dependencies=auth)
+    async def response_preview(session_id: str, request: Request, bundle: bool = False):
+        session_id = _session(session_id)
+        raw = await _raw_json(request, MAX_BUNDLE_BYTES if bundle else MAX_ENVELOPE_BYTES)
+
+        def preview():
+            state = engine.store.get(session_id)
+            profile = engine.store.get_profile(session_id)
+            patch = None
+            if bundle:
+                result = StructuredJSONCodec().decode(raw, profile.execution.max_patch_bytes)
+                envelope, patch = result.envelope, result.patch
+            else:
+                envelope = PatchEnvelope.model_validate(decode_json_object(raw))
+            _assert_binding(envelope, state)
+            for path in envelope.expected_files:
+                validate_scope(path, profile.project.allowed_paths, profile.security.protected_paths)
+            if patch is not None:
+                changes = parse_patch(patch, profile.execution.max_patch_bytes)
+                if {change.path for change in changes} != set(envelope.expected_files):
+                    raise ValueError("Declared paths do not match patch")
+            if engine.store.get(session_id).revision != state.revision:
+                raise StateConflict("Session changed during preview")
+            return {"envelope": _dump(envelope), "patch": None if patch is None else patch.decode("utf-8"),
+                    "revision": state.revision, "profile_digest": profile_digest(profile)}
+
+        # No artifact receipt, Git mutation, verification execution or provider call.
+        return await _call(preview)
 
     @app.post("/api/sessions/{session_id}/submit", dependencies=auth)
     async def submit(session_id: str, request: Request):

@@ -204,3 +204,37 @@ def test_reconcile_requires_explicit_confirmation_and_revision():
         assert calls == []
         assert c.post(url, headers=WRITE, json={"confirm": True, "expected_revision": 2}).status_code == 409
         assert calls == [(session, True, 2)]
+
+
+def test_manual_response_preview_is_read_only():
+    from automation.config import load_profile, profile_digest
+    from pathlib import Path
+    profile = load_profile(Path(__file__).resolve().parents[1] / "config/example.yaml")
+    session = "a"*32
+    state = SimpleNamespace(session_id=session, task_id="task", iteration=0,
+                            last_accepted_commit="b"*40, state="WAITING_FOR_PROVIDER",
+                            pending_operation_id=None, revision=3)
+    engine = SimpleNamespace(store=SimpleNamespace(get=lambda s: state, get_profile=lambda s: profile))
+    envelope = {"schema_version": 1, "session_id": session, "task_id": "task",
+                "iteration": 1, "base_commit": "b"*40, "decision": "DONE", "summary": "done",
+                "artifact_type": "none", "artifact_reference": None, "expected_files": []}
+    url = f"/api/sessions/{session}/response/preview"
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        expected = {"envelope": envelope, "patch": None, "revision": 3,
+                    "profile_digest": profile_digest(profile)}
+        assert c.post(url, headers=WRITE, json=envelope).json() == expected
+        assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": envelope, "patch": None}).json() == expected
+        assert c.post(url, headers=AUTH, json=envelope).status_code == 403
+        assert c.post(url, headers=WRITE, json={**envelope, "iteration": 2}).status_code == 422
+        raw = '{"envelope":'+__import__("json").dumps(envelope)+',"patch":null,"patch":null}'
+        assert c.post(url+"?bundle=true", headers={**WRITE, "Content-Type": "application/json"}, content=raw).status_code == 422
+        patch = "diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+        patched = {**envelope, "artifact_type": "unified_diff",
+                   "artifact_reference": "change.patch", "expected_files": ["src/a.txt"]}
+        result = c.post(url+"?bundle=true", headers=WRITE, json={"envelope": patched, "patch": patch})
+        assert result.status_code == 200
+        assert result.json()["patch"] == patch
+        assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": {**patched, "expected_files": ["src/b.txt"]}, "patch": patch}).status_code == 422
+        assert c.post(url, headers=WRITE, json={**patched, "expected_files": ["src/.env"]}).status_code == 422
+        assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": patched, "patch": "not a patch"}).status_code == 422

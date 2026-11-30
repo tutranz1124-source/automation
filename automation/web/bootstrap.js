@@ -42,7 +42,8 @@
   $('global-stop').disabled=!connected||!batchInfo.active||batchInfo.active.stop_requested;
   $('global-stop').textContent=batchInfo.active?.stop_requested?'Stop requested':'Stop active batch';
   $('generate').disabled=!ready||!waiting||!profile||mode!=='manual';
-  $('preview-patch').disabled=!ready||!waiting||!profile||mode!=='manual';
+  $('preview-patch').disabled=!ready||!waiting||!profile||mode!=='manual'||!$('envelope').files.length;
+  $('clear-response').disabled=!ready||!waiting||!profile||mode!=='manual';
   $('submit').disabled=!ready||!waiting||!profile||mode!=='manual'||!reviewed||!$('submit-approval').checked;
   $('load-feedback').disabled=!ready||!state||state.iteration<1;
   $('inspect').disabled=!ready||!state;
@@ -63,8 +64,9 @@
    const action=btn.dataset.control;
    btn.disabled=!ready||!state||!(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
   });
-  for(const id of ['envelope','patch','include','submit-approval'])$(id).disabled=!ready||!waiting||!profile;
+  for(const id of ['envelope','patch','include','submit-approval','manual-format'])$(id).disabled=!ready||!waiting||!profile;
   for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
+  $('patch').disabled=$('patch').disabled||$('manual-format').value==='bundle';
   $('copy-prompt').disabled=!$('prompt-output').value;
   $('copy-feedback').disabled=$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
  }
@@ -82,7 +84,7 @@
  function clearContext(){
   feedbackTicket++;inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
   $('batch-note').value='';$('batch-calls').value='1';invalidateBatch();
-  invalidate();$('envelope').value='';$('patch').value='';$('include').value='';$('prompt-output').value='';
+  invalidate();$('manual-format').value='separate';updateManualFormat();$('include').value='';$('prompt-output').value='';
   $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
  }
  function fillProfile(){
@@ -162,7 +164,13 @@
   catch(e){message(e.message+' — inspect the session before retrying.');}
   finally{busy=false;controls();renderList(lastRows);await refresh();}
  }
- async function readJson(file,limit){if(!file||file.size>limit)throw Error('Select a JSON file within size limit.');return JSON.parse(await file.text());}
+ function clearResponse(){ $('envelope').value='';$('patch').value='';invalidate(); }
+ function updateManualFormat(){
+  const bundle=$('manual-format').value==='bundle';
+  $('separate-patch').hidden=bundle;$('response-label').textContent=bundle?'Response bundle JSON':'Response envelope JSON';
+  $('response-hint').textContent=bundle?'Select one JSON file containing envelope and patch.':'Select the JSON envelope and matching patch file.';
+  clearResponse();$('prompt-output').value='';controls();
+ }
  $('new-session').onclick=()=>showCreate();$('reuse-profile').onclick=()=>{if(profile)showCreate(profile.profile);};
  $('session-search').oninput=()=>renderList(lastRows);
  $('mode-manual').onclick=()=>showMode('manual');$('mode-codex').onclick=()=>{if(batchInfo.enabled)showMode('codex');};$('close-create').onclick=()=>{$('create').hidden=true;$('empty').hidden=false;};
@@ -183,21 +191,33 @@
   if(!window.confirm('Authorize execution with your OS permissions? No sandbox.\n\n'+pretty(p)))throw Error('Start cancelled.');
   const s=await api('/sessions',{profile:p,task,approve_trusted:true});$('create').hidden=true;busy=false;await select(s.session_id);busy=true;
  });
- $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value)});if(id!==selected||revision!==state.revision)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
+ $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle'});if(id!==selected||revision!==state.revision)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
  $('include').addEventListener('input',()=>{$('prompt-output').value='';controls();});
  async function copy(text){if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
  $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
  $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));
+ $('manual-format').onchange=updateManualFormat;$('clear-response').onclick=clearResponse;
  $('envelope').onchange=invalidate;$('patch').onchange=invalidate;
  $('preview-patch').onclick=()=>action(async()=>{
-  invalidate();const revision=state.revision;const session=selected;const envelope=await readJson($('envelope').files[0],262144);const file=$('patch').files[0];
-  if(!envelope||envelope.session_id!==selected||envelope.task_id!==state.task_id||envelope.iteration!==state.iteration+1||envelope.base_commit!==state.last_accepted_commit)throw Error('Response does not match the current session, iteration or checkpoint.');
+  invalidate();const revision=state.revision,session=selected,bundle=$('manual-format').value==='bundle';
+  const jsonFile=$('envelope').files[0],file=$('patch').files[0];
+  if(!jsonFile||jsonFile.size>(bundle?24*1024*1024:256*1024))throw Error('Select a JSON response within the size limit.');
+  const result=await api('/sessions/'+session+'/response/preview?bundle='+bundle,await jsonFile.arrayBuffer(),true);
+  const envelope=result.envelope;
   let bytes=null,preview='';
-  if(envelope.artifact_type==='none'){if(file||envelope.decision!=='DONE')throw Error('No-patch response must be DONE without a patch.');}
-  else{if(envelope.artifact_type!=='unified_diff'||!file||file.name!==envelope.artifact_reference||file.size>profile.profile.execution.max_patch_bytes)throw Error('Select the matching patch within the profile size limit.');bytes=new Uint8Array(await file.arrayBuffer());preview=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
-  if(selected!==session||state.revision!==revision||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
+  if(bundle){
+   if(file)throw Error('Clear the separate patch file when using a bundle.');
+   if(result.patch!==null){preview=result.patch;bytes=new TextEncoder().encode(preview);}
+  }else if(envelope.artifact_type==='none'){
+   if(file)throw Error('Clear the patch file for a no-patch DONE response.');
+  }else{
+   if(!file||file.name!==envelope.artifact_reference||!file.size||file.size>profile.profile.execution.max_patch_bytes)throw Error('Select the matching nonempty patch within the profile size limit.');
+   bytes=new Uint8Array(await file.arrayBuffer());preview=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+  }
+  if(bytes&&(bytes.length>profile.profile.execution.max_patch_bytes||!preview.startsWith('diff --git ')||preview.includes('\r')||preview.includes('\0')||!preview.endsWith('\n')))throw Error('Patch must be a Git-style UTF-8 LF diff within the size limit.');
+  if(selected!==session||state.revision!==revision||result.revision!==revision||result.profile_digest!==profile.digest||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
   reviewed={envelope,bytes,session,digest:profile.digest,revision};
-  $('patch-preview').textContent=pretty(envelope)+'\n\n'+preview;
+  $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');
  });
  function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
  $('submit').onclick=()=>action(async()=>{
@@ -245,7 +265,7 @@
   $('inspect-note').textContent='Reconciliation returned '+result.state+'. Inspect the current state before proceeding.';
  });
  document.querySelectorAll('[data-control]').forEach(btn=>btn.onclick=()=>action(async()=>{const name=btn.dataset.control;if(['release','cancel'].includes(name)&&!window.confirm(name==='release'?'Remove only the clean managed worktree? Checkpoint branch is retained.':'Cancel this waiting or paused session?'))throw Error('Cancelled locally.');const result=await api('/sessions/'+selected+'/control/'+name,name==='release'?{confirm:true}:{});if(name!=='release')renderState(result);else $('inspect-note').textContent='Released worktree; retained '+result.retained_branch;invalidate();}));
- fillProfile();controls();
+ fillProfile();updateManualFormat();controls();
  if(!token){$('connection').textContent='Open the private terminal launch URL';message('No local access token.');return;}
  refresh();setInterval(()=>refresh(false),2000);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
