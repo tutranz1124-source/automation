@@ -40,6 +40,12 @@ def main(argv=None) -> int:
     create_backup.add_argument("destination", type=Path)
     create_backup.add_argument("--confirm-stopped", action="store_true",
                                help="Confirm all runtime and target repository writers are stopped")
+    verify_backup = sub.add_parser("backup-verify", help="Verify a trusted local backup package")
+    verify_backup.add_argument("source", type=Path)
+    restore_backup = sub.add_parser("backup-recover", help="Recover evidence and Git history into a new directory")
+    restore_backup.add_argument("source", type=Path)
+    restore_backup.add_argument("destination", type=Path)
+    restore_backup.add_argument("--confirm", action="store_true", help="Explicitly create a separate recovery directory")
     update = sub.add_parser("update-check", help="Inspect offline runtime metadata before an update")
     update.add_argument("--confirm-stopped", action="store_true",
                         help="Confirm all orchestrator, runner and provider processes are stopped")
@@ -137,6 +143,17 @@ def main(argv=None) -> int:
             from .storage import storage_inventory
             _json(storage_inventory(args.runtime or default_runtime()))
             return 0
+        if args.command in {"backup-verify", "backup-recover"}:
+            from .backup_recovery import verify_backup, recover_backup
+            if args.command == "backup-verify":
+                result = verify_backup(args.source)
+                success = result["backup_verified"]
+            else:
+                result = recover_backup(args.source, args.destination, args.runtime or default_runtime(),
+                                        confirmed=args.confirm)
+                success = result["recovery_created"]
+            _json(result)
+            return 0 if success else 1
         if args.command == "backup-create":
             from .backup_package import create_checkpoint_backup
             result = create_checkpoint_backup(args.runtime or default_runtime(), args.destination,

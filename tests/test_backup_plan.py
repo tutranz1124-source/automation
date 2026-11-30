@@ -68,6 +68,16 @@ def test_paused_checkpoint_and_dirty_workspace(tmp_path):
         assert file_record(destination / record["path"]) == {k: record[k] for k in ("bytes", "sha256")}
     assert runtime.database.read_bytes() == before
     assert git.head(origin) == baseline
+    from automation.backup_recovery import verify_backup, recover_backup
+    assert verify_backup(destination)["backup_verified"]
+    recovered = tmp_path / "recovered evidence"
+    assert not recover_backup(destination, recovered, runtime.root)["recovery_created"]
+    report = recover_backup(destination, recovered, runtime.root, confirmed=True)
+    assert report["recovery_created"], report["blockers"]
+    assert not report["resume_supported"]
+    assert (recovered / "evidence" / "state.sqlite3").read_bytes() == before
+    assert git.head(recovered / "repositories" / "00001.git") == baseline
+    assert not recover_backup(destination, recovered, runtime.root, confirmed=True)["recovery_created"]
     assert not create_checkpoint_backup(runtime.root, destination, confirmed=True)["backup_created"]
     assert not create_checkpoint_backup(runtime.root, origin / "backup", confirmed=True)["backup_created"]
     assert not (origin / "backup").exists()
@@ -90,3 +100,23 @@ def test_backup_requires_confirmation_and_new_separate_destination(tmp_path):
     assert report["backup_created"], report["blockers"]
     assert (destination / "state.sqlite3").read_bytes() == (root / "state.sqlite3").read_bytes()
     assert (destination / "manifest.json").is_file()
+
+
+def test_backup_verifier_rejects_tampering_and_unexpected_files(tmp_path):
+    from automation.backup_package import create_checkpoint_backup
+    from automation.backup_recovery import verify_backup, recover_backup
+    root = Runtime.initialize(tmp_path / "runtime").root
+    StateStore(root / "state.sqlite3").initialize()
+    source = tmp_path / "backup"
+    assert create_checkpoint_backup(root, source, confirmed=True)["backup_created"]
+    assert verify_backup(source)["backup_verified"]
+    extra = source / "unexpected.txt"
+    extra.write_bytes(b"extra")
+    assert not verify_backup(source)["backup_verified"]
+    extra.unlink()
+    path = source / "state.sqlite3"
+    path.write_bytes(path.read_bytes() + b"tampered")
+    assert not verify_backup(source)["backup_verified"]
+    destination = tmp_path / "recovery"
+    assert not recover_backup(source, destination, root, confirmed=True)["recovery_created"]
+    assert not destination.exists()
