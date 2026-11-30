@@ -54,3 +54,20 @@ def test_storage_cli_does_not_create_missing_runtime(tmp_path):
     root = tmp_path / "missing"
     assert main(["--runtime", str(root), "storage"]) == 1
     assert not root.exists()
+
+
+def test_storage_skips_hardlinked_files(tmp_path):
+    root = tmp_path.resolve()
+    original = root / "original.txt"
+    original.write_bytes(b"private")
+    try:
+        os.link(original, root / "alias.txt")
+    except OSError:
+        pytest.skip("Hard links unavailable")
+    (root / "regular.txt").write_bytes(b"123")
+    result = storage_inventory(root)
+    assert result["total_bytes"] == 3
+    assert result["skipped_entries"] == 2
+    assert not result["complete"]
+    assert original.read_bytes() == b"private"
+    assert (root / "alias.txt").read_bytes() == b"private"

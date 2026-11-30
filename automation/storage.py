@@ -44,7 +44,9 @@ def storage_inventory(root: Path, *, max_entries=MAX_ENTRIES):
                         key = ("state" if entry.name in _STATE_FILES else
                                entry.name if entry.name in _DIRECTORIES else "other")
                     try:
-                        info = entry.stat(follow_symlinks=False)
+                        # Windows DirEntry.stat may report st_nlink as zero.
+                        # Obtain real no-follow metadata before checking link count.
+                        info = os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
                         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
                             skipped += 1
                             continue
