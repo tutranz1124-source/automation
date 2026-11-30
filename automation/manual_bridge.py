@@ -6,6 +6,7 @@ import stat
 
 from .contracts import PatchEnvelope
 from .context_batch import read_selected_blobs
+from .disclosure import check_disclosure_path, check_disclosure_text, check_diagnostic_note
 from .json_boundary import decode_json_object
 from .feedback import provider_feedback
 from .patches import validate_scope
@@ -68,10 +69,18 @@ def collect_context(engine, session_id: str, include: list[str] | None = None):
         if engine._expired(state, profile):
             raise ValueError("Provider wait expired; resume to finalize")
         workspace = engine._assert_clean_or_recover(state, profile)
+        task = engine.store.get_task(session_id)
+        check_disclosure_text(task, field="task")
+        for scope in profile.project.allowed_paths:
+            check_disclosure_text(scope, field="allowed path metadata")
         for path in include:
             validate_scope(path, profile.project.allowed_paths, profile.security.protected_paths)
+            check_disclosure_path(path)
+            check_disclosure_text(path, field="source path")
         sources = read_selected_blobs(engine.manager.git, workspace.path,
                                       state.last_accepted_commit, include, MAX_CONTEXT_BYTES)
+        for text in sources.values():
+            check_disclosure_text(text, field="selected source")
         previous = None
         if state.iteration:
             previous = json.loads(provider_feedback(engine.store.get_report(session_id, state.iteration)))
@@ -79,7 +88,7 @@ def collect_context(engine, session_id: str, include: list[str] | None = None):
             "schema_version": 1, "session_id": state.session_id,
             "task_id": state.task_id, "iteration": state.iteration + 1,
             "base_commit": state.last_accepted_commit,
-            "task": engine.store.get_task(session_id),
+            "task": task,
             "allowed_paths": profile.project.allowed_paths,
             "previous_feedback": previous,
             "selected_source_files": sources,
@@ -98,8 +107,7 @@ def collect_context(engine, session_id: str, include: list[str] | None = None):
 def prepare_prompt_snapshot(engine, session_id: str, include: list[str] | None = None,
                             *, bundle: bool = False, diagnostic_note: str = "", compact: bool = False) -> tuple:
     """Return the revision-bound state and local prompt from one context snapshot."""
-    if not isinstance(diagnostic_note, str) or len(diagnostic_note) > 2000 or "\x00" in diagnostic_note:
-        raise ValueError("Invalid reviewed diagnostic note")
+    check_diagnostic_note(diagnostic_note)
     state, request = collect_context(engine, session_id, include)
     if diagnostic_note:
         request["operator_reviewed_diagnostic"] = diagnostic_note

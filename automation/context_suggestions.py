@@ -4,6 +4,7 @@ from pathlib import PurePosixPath
 
 from .manual_bridge import MAX_CONTEXT_BYTES, MAX_CONTEXT_FILES
 from .patches import validate_scope
+from .disclosure import check_disclosure_path, check_disclosure_text
 
 _MAX_TREE_BYTES = 4 * 1024 * 1024
 _MAX_ENTRIES = 20000
@@ -48,6 +49,8 @@ def rank_tree(raw, task, previous_paths, allowed, protected):
         try:
             path = name.decode("utf-8", errors="strict")
             validate_scope(path, allowed, protected)
+            check_disclosure_path(path)
+            check_disclosure_text(path, field="source path")
         except (UnicodeError, ValueError):
             continue
         if not _PATH.fullmatch(path) or PurePosixPath(path).suffix.lower() not in _SOURCE_EXTENSIONS:
