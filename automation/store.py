@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from .config import profile_digest, profile_json
-from .contracts import ProjectProfile, RunState
+from .contracts import ProjectProfile, RunState, VerificationReport
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED"}
 
 
@@ -63,6 +63,19 @@ class StateStore:
                     state_json TEXT NOT NULL, PRIMARY KEY(session_id, revision)
                 )""")
                 db.execute("PRAGMA user_version=1")
+            if version <= 1:
+                db.execute("""CREATE TABLE iteration_reports (
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id),
+                    iteration INTEGER NOT NULL, report_json TEXT NOT NULL,
+                    PRIMARY KEY(session_id, iteration)
+                )""")
+                db.execute("""CREATE TABLE verification_evidence (
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id),
+                    operation_id TEXT NOT NULL, iteration INTEGER NOT NULL,
+                    evidence_json TEXT NOT NULL,
+                    PRIMARY KEY(session_id, operation_id)
+                )""")
+                db.execute("PRAGMA user_version=2")
 
     @staticmethod
     def _event(db, state, prior, outcome, operation_id):
@@ -100,7 +113,8 @@ class StateStore:
             raise KeyError(session_id)
         return ProjectProfile.model_validate_json(row["profile_json"])
 
-    def save(self, state: RunState, *, expected_revision: int, outcome: str) -> RunState:
+    def save(self, state: RunState, *, expected_revision: int, outcome: str,
+             report: VerificationReport | None = None) -> RunState:
         if state.revision != expected_revision or not outcome or len(outcome) > 256:
             raise ValueError("Invalid revision or outcome")
         with self.connection(write=True) as db:
@@ -126,6 +140,13 @@ class StateStore:
                 raise StateConflict("Session revision changed")
             self._event(db, updated, prior.state, outcome,
                         updated.pending_operation_id or prior.pending_operation_id)
+            if report is not None:
+                report = VerificationReport.model_validate(report.model_dump())
+                if (updated.state != "REPORTING" or report.session_id != updated.session_id
+                        or report.task_id != updated.task_id or report.iteration != updated.iteration):
+                    raise ValueError("Report binding mismatch")
+                db.execute("INSERT INTO iteration_reports VALUES (?,?,?)",
+                           (updated.session_id, updated.iteration, report.model_dump_json()))
         return updated
 
     def history(self, session_id: str, *, after_revision: int = -1, limit: int = 100) -> list[dict]:
@@ -136,3 +157,23 @@ class StateStore:
                 FROM events WHERE session_id=? AND revision>? ORDER BY revision LIMIT ?""",
                               (session_id, after_revision, limit)).fetchall()
         return [dict(row) for row in rows]
+
+    def record_evidence(self, state: RunState, evidence_json: str) -> None:
+        """Record exact verification operation before any acceptance."""
+        if state.state != "VERIFYING" or not state.pending_operation_id:
+            raise ValueError("Verification intent required")
+        with self.connection(write=True) as db:
+            row = db.execute("SELECT state_json FROM sessions WHERE session_id=?",
+                             (state.session_id,)).fetchone()
+            if row is None or RunState.model_validate_json(row["state_json"]) != state:
+                raise StateConflict("Verification state changed")
+            db.execute("INSERT INTO verification_evidence VALUES (?,?,?,?)",
+                       (state.session_id, state.pending_operation_id, state.iteration, evidence_json))
+
+    def get_report(self, session_id: str, iteration: int) -> VerificationReport:
+        with self.connection() as db:
+            row = db.execute("SELECT report_json FROM iteration_reports WHERE session_id=? AND iteration=?",
+                             (session_id, iteration)).fetchone()
+        if row is None:
+            raise KeyError((session_id, iteration))
+        return VerificationReport.model_validate_json(row["report_json"])

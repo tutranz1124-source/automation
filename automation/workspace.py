@@ -108,9 +108,12 @@ class WorkspaceManager:
             paths.append(name.decode("utf-8", errors="strict"))
         check_tree_paths(paths)
 
-    def create(self, requested: Path) -> ManagedWorkspace:
+    def create(self, requested: Path, *, token: str | None = None,
+               expected_commit: str | None = None) -> ManagedWorkspace:
         origin, common = self._origin(requested)
-        token = uuid.uuid4().hex
+        token = token or uuid.uuid4().hex
+        if not re.fullmatch(r"[0-9a-f]{32}", token):
+            raise WorkspaceError("Invalid worktree token")
         branch = "automation/" + token
         path = self.worktrees / token
         self._acquire(common, token)
@@ -120,6 +123,8 @@ class WorkspaceManager:
             if not self.git.clean(origin):
                 raise WorkspaceError("Original worktree is dirty")
             sha = self.git.head(origin)
+            if expected_commit is not None and sha != expected_commit:
+                raise WorkspaceError("Original HEAD changed before creation")
             self._validate_tree(origin, sha)
             if path.exists() or path.is_symlink():
                 raise WorkspaceError("Worktree destination already exists")
