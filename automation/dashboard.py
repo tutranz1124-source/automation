@@ -14,6 +14,7 @@ import secrets
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -23,7 +24,7 @@ from .json_boundary import decode_json_object
 from .store import StateConflict
 from .contracts import Contract, PatchEnvelope, ProjectProfile
 from .feedback import provider_feedback
-from .manual_bridge import MAX_CONTEXT_FILES, MAX_ENVELOPE_BYTES, prepare_prompt
+from .manual_bridge import MAX_CONTEXT_FILES, MAX_ENVELOPE_BYTES, prepare_prompt_snapshot
 from .providers import StructuredJSONCodec, MAX_BUNDLE_BYTES, _assert_binding
 from .patches import parse_patch, validate_scope
 from .batch_control import BatchController
@@ -136,6 +137,11 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
                   openapi_url=None)
     app.state.launch_url = origin + "/#token=" + token
     batches = BatchController(engine, codex_transport if provider_tested is True else None)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_parameters(request: Request, exc: RequestValidationError):
+        # FastAPI's default error details can echo untrusted parameter values.
+        return JSONResponse({"detail": "[INVALID_INPUT] Invalid request parameters."}, status_code=422)
 
     @app.middleware("http")
     async def local_boundary(request: Request, call_next):
@@ -269,8 +275,10 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
     @app.post("/api/sessions/{session_id}/prompt", dependencies=auth)
     async def prompt(session_id: str, request: Request):
         body = await _body(request, ManualPromptRequest, 32 * 1024)
-        return {"prompt": await _call(prepare_prompt, engine, _session(session_id), body.include,
-                                      bundle=body.bundle)}
+        state, text = await _call(prepare_prompt_snapshot, engine, _session(session_id),
+                                  body.include, bundle=body.bundle)
+        return {"prompt": text, "revision": state.revision,
+                "profile_digest": state.profile_digest}
 
     @app.post("/api/sessions/{session_id}/response/preview", dependencies=auth)
     async def response_preview(session_id: str, request: Request, bundle: bool = False):

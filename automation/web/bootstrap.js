@@ -21,13 +21,15 @@
  const message=text=>{$('message').textContent=text;};
  const pretty=value=>JSON.stringify(value,null,2);
  async function api(path,body,rawJson=false){
-  if(!token)throw Error('Open the private URL printed in the terminal.');
+  if(!token||authExpired)throw Error('Open the private URL printed in the terminal.');
   const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
   if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=rawJson?body:JSON.stringify(body);}
   const response=await fetch('/api'+path,opts);
   if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';controls();}
   if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
-  return response.json();
+  const value=await response.json();
+  if(authExpired)throw Error('Token expired; reopen launch URL.');
+  return value;
  }
  function controls(){
   const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER';
@@ -70,8 +72,8 @@
   for(const id of ['envelope','patch','include','submit-approval','manual-format'])$(id).disabled=!ready||!waiting||!profile;
   for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
   $('patch').disabled=$('patch').disabled||$('manual-format').value==='bundle';
-  $('copy-prompt').disabled=!$('prompt-output').value;
-  $('copy-feedback').disabled=$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
+  $('copy-prompt').disabled=authExpired||!$('prompt-output').value;
+  $('copy-feedback').disabled=authExpired||$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
  }
  function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';controls();}
  function invalidateBatch(){
@@ -210,9 +212,9 @@
   const s=await api('/sessions',{profile:p,task,approve_trusted:true});$('create').hidden=true;busy=false;await select(s.session_id);busy=true;
   return s.state==='FAILED'?'Baseline verification failed. Inspect the session before starting another task.':s.state==='WAITING_FOR_PROVIDER'?'Baseline passed. Prepare the first prompt.':'Session created. Review its state before continuing.';
  });
- $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle'});if(id!==selected||revision!==state.revision)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
+ $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle'});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
  $('include').addEventListener('input',()=>{$('prompt-output').value='';controls();});
- async function copy(text){if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
+ async function copy(text){if(authExpired)throw Error('Reopen the private launch URL.');if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
  $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
  $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));
  $('manual-format').onchange=updateManualFormat;$('clear-response').onclick=clearResponse;

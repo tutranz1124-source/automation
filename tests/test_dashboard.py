@@ -294,3 +294,24 @@ def test_safe_error_categories_at_api_boundary():
             assert result.status_code == status
             assert result.json()["detail"].startswith(f"[{code}]")
             assert "PRIVATE" not in result.text
+
+
+def test_invalid_query_parameters_do_not_echo_input(client):
+    response = client.get("/api/sessions?limit=PRIVATE_VALUE", headers=AUTH)
+    assert response.status_code == 422
+    assert "PRIVATE_VALUE" not in response.text
+    assert response.json()["detail"].startswith("[INVALID_INPUT]")
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_prompt_returns_snapshot_binding(monkeypatch):
+    from automation import dashboard
+    session = "a"*32
+    snapshot = SimpleNamespace(revision=4, profile_digest="b"*64)
+    monkeypatch.setattr(dashboard, "prepare_prompt_snapshot",
+                        lambda engine, session, include, bundle=False: (snapshot, "fixture"))
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        result = c.post(f"/api/sessions/{session}/prompt", headers=WRITE, json={"include":[]})
+        assert result.status_code == 200
+        assert result.json() == {"prompt":"fixture", "revision":4, "profile_digest":"b"*64}
