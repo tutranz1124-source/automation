@@ -22,7 +22,7 @@ function harness(){
   performance:{now:()=>0}};
  const hook=' fillProfile();updateManualFormat();controls();';
  assert.ok(source.includes(hook));
- const instrumented=source.replace(hook, " globalThis.ui={controls,renderState,loadReport,mayLeaveDraft,select,fillProfile,createIssue,chosenSuggestions,renderPatchSummary,invalidate,set(v){if('state' in v)state=v.state;if('profile' in v)profile=v.profile;if('selected' in v)selected=v.selected;if('connected' in v)connected=v.connected;if('draftEdited' in v)draftEdited=v.draftEdited;if('contextReview' in v)contextReview=v.contextReview;if('reviewed' in v)reviewed=v.reviewed;}};return;");
+ const instrumented=source.replace(hook, " globalThis.ui={controls,renderState,loadReport,mayLeaveDraft,select,fillProfile,createIssue,chosenSuggestions,renderPatchSummary,renderPatchPage,patchBoundaries,invalidate,set(v){if('state' in v)state=v.state;if('profile' in v)profile=v.profile;if('selected' in v)selected=v.selected;if('connected' in v)connected=v.connected;if('draftEdited' in v)draftEdited=v.draftEdited;if('contextReview' in v)contextReview=v.contextReview;if('reviewed' in v)reviewed=v.reviewed;}};return;");
  vm.runInNewContext(instrumented,sandbox);
  const id='a'.repeat(32);
  const state={session_id:id,state:'WAITING_FOR_PROVIDER',revision:1,iteration:2,last_accepted_commit:'b'.repeat(40),updated_at:new Date().toISOString(),consecutive_failures:0};
@@ -78,6 +78,7 @@ test('late feedback cannot overwrite a different iteration selection',async()=>{
 
 test('task readiness requires complete fields and explicit supported policy',()=>{
  const h=harness();
+ h.elements.get('create').hidden=false;
  h.ui.fillProfile();
  assert.match(h.ui.createIssue(),/project name/);
  h.elements.get('project-name').value='Fixture';
@@ -129,4 +130,36 @@ test('patch review exposes declared files and full diff and invalidation revokes
  assert.equal(h.elements.get('patch-details').hidden,true);
  assert.equal(h.elements.get('submit-approval').checked,false);
  assert.equal(h.elements.get('submit-approval').disabled,true);
+});
+
+
+test('large patch preview is paged without losing content or splitting surrogate pairs',()=>{
+ const h=harness();
+ const envelope={decision:'CONTINUE',expected_files:['src/a.py'],summary:'Large patch'};
+ const diff='diff --git a/src/a.py b/src/a.py\n'+('x'.repeat(65535)+'😀\n').repeat(3);
+ h.ui.renderPatchSummary(envelope,new Uint8Array(200000),diff);
+ const expected=JSON.stringify(envelope,null,2)+'\n\n'+diff;
+ const offsets=h.ui.patchBoundaries(expected);
+ assert.ok(offsets.length>2);
+ const chunks=[];
+ for(let i=0;i<offsets.length-1;i++){
+  h.ui.renderPatchPage(i);
+  const chunk=h.elements.get('patch-preview').textContent;
+  assert.ok(chunk.length<=65536);
+  assert.ok(!/[\uD800-\uDBFF]$/.test(chunk));
+  chunks.push(chunk);
+ }
+ assert.equal(chunks.join(''),expected);
+ assert.equal(h.elements.get('patch-next').disabled,true);
+ h.ui.invalidate();
+ assert.equal(h.elements.get('patch-pagination').hidden,true);
+});
+
+test('task validation work is not required for hidden creation form',()=>{
+ const h=harness();
+ h.elements.get('create').hidden=true;
+ h.elements.get('argv').value='invalid';
+ h.ui.controls();
+ assert.equal(h.elements.get('start').disabled,true);
+ assert.equal(h.elements.get('manual-workflow').hidden,false);
 });

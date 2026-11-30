@@ -35,6 +35,10 @@ The task form groups project, task, settings review and execution approval. A re
 
 In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
 
+### Rendering and preview limits
+
+Unchanged session revisions are not repainted during polling. Background tabs poll at a slower interval (15 seconds); foreground active sessions retain the 2-second interval and visibility changes request a refresh. Hidden task settings are not repeatedly validated or serialized for display. Large response previews are divided into pages of at most 65,536 UTF-16 code units, favoring line boundaries and preserving all content. Review every relevant page before approval. The original patch bytes and apply-time gates are unchanged.
+
 ### Review context and patches
 
 Suggested paths have individual selection controls and a source-byte budget. The selection is not added to the prompt until Use selected suggestions is clicked; existing paths require replacement confirmation. Patch preview shows the response's declared files, decision, summary and size alongside the complete expandable diff. The full diff opens on review, and apply authorization is disabled until a response is loaded. Preview does not replace authoritative apply-time validation and verification.
