@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: P6-B experimental manual and bounded Codex CLI integration; runtime, installed Codex compatibility and Windows integration tests not yet verified.**
+**Status: experimental release candidate source; platform and live-provider release gates remain unverified.**
 
 ## Local setup (Windows)
 
@@ -86,3 +86,7 @@ Review the exact first prompt and authorize both sharing and trusted execution. 
 ### Local environment diagnostics
 
 Run `start.bat doctor` to check installed dependencies, Git and runner availability without accessing a target project or Codex. Run `start.bat doctor --probe-runner` to execute a disposable Python stdout/process-cleanup probe. A successful probe does not verify sandbox permissions or provider authentication. The launcher no longer creates environments on ordinary commands: run `start.bat install` explicitly. Installation includes `pip check`. See [P7-D runtime notes](docs/P7D_WINDOWS.md).
+
+## Offline acceptance demo
+
+Run `start.bat demo` to exercise the real engine on a new temporary Git repository and runtime, without calling Codex or touching an existing project. Three fixed provider responses exercise success, failing verification/rollback, and verified completion. The demo also checks pause/resume across reopened services, reports, attempts, original repository preservation and idempotent release. Exit code 0 means this fixture passed; it does not certify Windows on another machine, browser behavior, or provider permissions. Failure retains the temporary fixture path and reports the failed stage; `--keep` also retains a successful fixture. See [release gates](docs/P7E_RELEASE.md).

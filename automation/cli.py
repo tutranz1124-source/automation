@@ -31,6 +31,8 @@ def main(argv=None) -> int:
     parser.add_argument("--runtime", type=Path, default=None)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
+    demo = sub.add_parser("demo", help="Run offline disposable three-iteration acceptance fixture")
+    demo.add_argument("--keep", action="store_true", help="Retain successful fixture for inspection")
     doctor = sub.add_parser("doctor", help="Check local dependencies and optional disposable runner probe")
     doctor.add_argument("--probe-runner", action="store_true")
     serve = sub.add_parser("serve", help="Launch private loopback dashboard")
@@ -92,6 +94,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
+        if args.command == "demo":
+            if args.runtime is not None:
+                raise ValueError("Demo always creates its own disposable runtime")
+            from .demo import run_demo
+            result = run_demo(keep=args.keep)
+            _json(result)
+            return 0 if result["passed"] else 1
         if args.command == "doctor":
             from .doctor import diagnose
             result = diagnose(probe_runner=args.probe_runner)

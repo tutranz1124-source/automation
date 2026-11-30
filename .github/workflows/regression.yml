@@ -32,5 +32,7 @@ jobs:
         run: python -m compileall -q automation tests
       - name: JavaScript syntax
         run: node --check automation/web/bootstrap.js
+      - name: Offline three-iteration acceptance fixture
+        run: python -m automation demo
       - name: Regression tests (disposable fixtures only)
         run: python -m pytest -q
