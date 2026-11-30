@@ -1,4 +1,4 @@
-# Illustrative contract, not executable configuration yet.
+# Example profile accepted by the P1 schema. Project paths are illustrative.
 schema_version: 1
 project:
   name: Example Project
