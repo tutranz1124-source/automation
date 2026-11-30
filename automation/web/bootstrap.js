@@ -12,26 +12,33 @@
  };
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
- let listKey="", feedbackTicket=0, lastPoll=0;
+ let listKey="", feedbackTicket=0, lastPoll=0, profileJsonDirty=false, inspectedRevision=null, loadingProfile=null, profileLoadFailed=false, initialSelection=true, authExpired=false;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
- const active=new Set(['COLLECTING_CONTEXT','VALIDATING_PATCH','CHECKPOINT_CREATED','APPLYING','VERIFYING','ACCEPTING','ROLLING_BACK','REPORTING']);
+ const active=new Set(['INITIALIZED','COLLECTING_CONTEXT','VALIDATING_PATCH','CHECKPOINT_CREATED','APPLYING','VERIFYING','ACCEPTING','ROLLING_BACK','REPORTING']);
  const idOk=id=>typeof id==='string'&&/^[0-9a-f]{32}$/.test(id);
  const lines=value=>value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const message=text=>{$('message').textContent=text;};
  const pretty=value=>JSON.stringify(value,null,2);
- async function api(path,body){
-  if(!token)throw Error('Open the private URL printed in the terminal.');
+ async function api(path,body,rawJson=false){
+  if(!token||authExpired)throw Error('Open the private URL printed in the terminal.');
   const opts={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit'};
-  if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(body);}
+  if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=rawJson?body:JSON.stringify(body);}
   const response=await fetch('/api'+path,opts);
-  if(response.status===401){connected=false;$('connection').textContent='Token expired; reopen launch URL';controls();}
+  if(response.status===401){authExpired=true;connected=false;$('connection').textContent='Token expired; reopen launch URL';invalidate();invalidateBatch();inspectedRevision=null;$('recovery-approval').checked=false;$('start-approval').checked=false;$('prompt-output').value='';controls();}
   if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Request failed ('+response.status+')');}
-  return response.json();
+  const value=await response.json();
+  if(authExpired)throw Error('Token expired; reopen launch URL.');
+  return value;
  }
  function controls(){
-  const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER', paused=state?.state==='PAUSED';
-  $('start').disabled=!ready||!$('start-approval').checked||$('policy').value!=='trusted_project';
+  const ready=connected&&!busy&&!batchInfo.active, waiting=state?.state==='WAITING_FOR_PROVIDER';
+  $('retry-session').hidden=!profileLoadFailed||!selected;
+  $('retry-session').disabled=!connected||busy||loadingProfile!==null;
+  updateWaitingHint();
+  $('start').disabled=!ready||profileJsonDirty||!$('start-approval').checked||$('policy').value!=='trusted_project';
+  $('start-approval').disabled=!ready||profileJsonDirty;
+  $('profile-edit-status').textContent=profileJsonDirty?'Unapplied JSON edits — Apply profile or explicitly discard them before starting.':'No unapplied JSON edits. Review visible fields and execution policy.';
   $('new-session').disabled=!ready;
   $('reuse-profile').disabled=!ready||!profile;
   $('mode-manual').disabled=busy||!!batchInfo.active;
@@ -39,13 +46,19 @@
   $('global-stop').hidden=!batchInfo.active;
   $('global-stop').disabled=!connected||!batchInfo.active||batchInfo.active.stop_requested;
   $('global-stop').textContent=batchInfo.active?.stop_requested?'Stop requested':'Stop active batch';
-  $('generate').disabled=!ready||!waiting||!profile||mode!=='manual';
-  $('preview-patch').disabled=!ready||!waiting||!profile||mode!=='manual';
-  $('submit').disabled=!ready||!waiting||!profile||mode!=='manual'||!reviewed||!$('submit-approval').checked;
+  $('generate').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual';
+  $('preview-patch').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual'||!$('envelope').files.length;
+  $('clear-response').disabled=!ready||!waiting||!profile||mode!=='manual';
+  $('submit').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual'||!reviewed||!$('submit-approval').checked;
   $('load-feedback').disabled=!ready||!state||state.iteration<1;
   $('inspect').disabled=!ready||!state;
+  const recoverable=state?.state==='RECOVERY_REQUIRED';
+  const inspected=recoverable&&inspectedRevision===state.revision;
+  $('recovery-controls').hidden=!recoverable;
+  $('recovery-approval').disabled=!ready||!inspected;
+  $('reconcile').disabled=!ready||!inspected||!$('recovery-approval').checked;
   $('provider-attempts').disabled=!ready||!state;
-  const enabled=ready&&waiting&&!!profile&&batchInfo.enabled&&mode==='codex';
+  const enabled=ready&&waiting&&!!profile&&!waitExpired()&&batchInfo.enabled&&mode==='codex';
   $('batch-preview').disabled=!enabled;
   $('batch-run').disabled=!enabled||!batchReview||!$('batch-provider-approval').checked||!$('batch-trusted-approval').checked;
   $('batch-stop').disabled=!connected||!batchInfo.active||batchInfo.active.session_id!==selected||batchInfo.active.stop_requested;
@@ -56,10 +69,11 @@
    const action=btn.dataset.control;
    btn.disabled=!ready||!state||!(action==='pause'?waiting:action==='resume'?(waiting||paused||active.has(state.state)):action==='cancel'?(waiting||paused):terminal.has(state.state));
   });
-  for(const id of ['envelope','patch','include','submit-approval'])$(id).disabled=!ready||!waiting||!profile;
-  for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','start-approval','close-create'])$(id).disabled=!ready;
-  $('copy-prompt').disabled=!$('prompt-output').value;
-  $('copy-feedback').disabled=$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
+  for(const id of ['envelope','patch','include','submit-approval','manual-format'])$(id).disabled=!ready||!waiting||!profile;
+  for(const id of ['project-name','project-root','task','scope','argv','policy','profile-json','apply-profile','sync-profile','profile-file','close-create'])$(id).disabled=!ready;
+  $('patch').disabled=$('patch').disabled||$('manual-format').value==='bundle';
+  $('copy-prompt').disabled=authExpired||!$('prompt-output').value;
+  $('copy-feedback').disabled=authExpired||$('feedback-output').textContent==='No report selected.'||$('feedback-output').textContent==='Loading report…';
  }
  function invalidate(){reviewed=null;$('submit-approval').checked=false;$('patch-preview').textContent='No response reviewed.';controls();}
  function invalidateBatch(){
@@ -73,15 +87,15 @@
   invalidate();invalidateBatch();$('prompt-output').value='';controls();
  }
  function clearContext(){
-  feedbackTicket++;showMode('manual');
+  feedbackTicket++;inspectedRevision=null;$('recovery-approval').checked=false;showMode('manual');
   $('batch-note').value='';$('batch-calls').value='1';invalidateBatch();
-  invalidate();$('envelope').value='';$('patch').value='';$('include').value='';$('prompt-output').value='';
+  invalidate();$('manual-format').value='separate';updateManualFormat();$('include').value='';$('prompt-output').value='';
   $('feedback-output').textContent='No report selected.';$('events').replaceChildren();$('inspect-note').textContent='';$('attempt-output').textContent='No attempts loaded.';
  }
  function fillProfile(){
   $('project-name').value=draft.project.name;$('project-root').value=draft.project.root;
   $('scope').value=draft.project.allowed_paths.join('\n');$('argv').value=JSON.stringify(draft.verification.commands[0].argv);
-  $('policy').value=draft.verification.mode;$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();
+  $('policy').value=draft.verification.mode;$('profile-json').value=pretty(draft);profileJsonDirty=false;$('start-approval').checked=false;controls();
  }
  function collect(){
   const value=structuredClone(draft);
@@ -90,16 +104,17 @@
   if(!value.project.name||!value.project.root||!value.project.allowed_paths.length||!Array.isArray(value.verification.commands[0].argv)||!value.verification.commands[0].argv.length||value.verification.commands[0].argv.some(x=>typeof x!=='string'))throw Error('Complete project, scope and command fields.');
   return value;
  }
- function applyProfile(value){
-  if(!value?.project||!Array.isArray(value.project.allowed_paths)||!value.verification?.commands?.length||!Array.isArray(value.verification.commands[0].argv))throw Error('Invalid profile shape.');
-  draft=value;fillProfile();
+ async function applyProfile(raw){
+  // Validate the original bytes before changing the existing form or draft.
+  const result=await api('/profile/validate',raw,true);
+  draft=structuredClone(result.profile);fillProfile();
  }
  function showCreate(source=null){
   if(busy||!connected||batchInfo.active)return;
   draft=structuredClone(source||defaults);
   // Reuse settings, never the previous task or authorization.
   draft.verification.mode='blocked';draft.security.require_network_denial=true;
-  generation++;selected=null;state=null;profile=null;clearContext();fillProfile();$('task').value='';
+  generation++;selected=null;state=null;profile=null;loadingProfile=null;profileLoadFailed=false;clearContext();fillProfile();$('task').value='';
   $('create-hint').textContent=source?'Profile copied from this session. Review scope and commands, then explicitly select execution policy.':'Use a disposable, clean Git repository for initial testing.';
   $('scope-settings').open=!source;$('advanced-profile').open=false;
   $('create').hidden=false;$('detail').hidden=true;$('empty').hidden=true;renderList(lastRows);controls();$('task').focus();
@@ -114,8 +129,19 @@
    button.textContent=sessionNames.get(row.session_id)||'Session '+row.session_id.slice(0,8);const small=document.createElement('small');small.textContent=row.session_id.slice(0,8)+' · '+row.state.replaceAll('_',' ')+' · '+row.iteration;button.append(small);button.onclick=()=>select(row.session_id);parent.append(button);}
   if(!visible.length){const p=document.createElement('p');p.className='muted';p.textContent=rows.length?'No matching sessions.':'No sessions yet.';parent.append(p);}
  }
+ function waitRemaining(){
+  if(state?.state!=='WAITING_FOR_PROVIDER'||!profile)return null;
+  const deadline=Date.parse(state.updated_at)+profile.profile.execution.provider_timeout_seconds*1000;
+  return Number.isFinite(deadline)?Math.max(0,Math.ceil((deadline-Date.now())/1000)):null;
+ }
+ function waitExpired(){return waitRemaining()===0;}
+ function updateWaitingHint(){
+  const remaining=waitRemaining();
+  $('waiting-hint').hidden=remaining===null&&state?.state!=='PAUSED';
+  $('waiting-hint').textContent=state?.state==='PAUSED'?'Paused: resume when you are ready.':remaining===null?'':remaining===0?'Provider waiting window elapsed. Refresh or use Resume to let the engine determine the session outcome.':`Provider waiting window: ${Math.floor(remaining/60)}m ${remaining%60}s. Pause before leaving this task; closing the tab does not pause it.`;
+ }
  function renderState(value){
-  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){invalidate();invalidateBatch();$('prompt-output').value='';}
+  const prior=state;state=value;if(prior&&(prior.revision!==value.revision)){inspectedRevision=null;$('recovery-approval').checked=false;invalidate();invalidateBatch();$('prompt-output').value='';}
   $('state').textContent=value.state.replaceAll('_',' ');$('state').dataset.tone=['FAILED','RECOVERY_REQUIRED','CANCELLED'].includes(value.state)?'warn':'normal';
   $('iteration').textContent=value.iteration+(profile?' / '+profile.profile.execution.max_iterations:'');$('failures').textContent=value.consecutive_failures;
   $('checkpoint').textContent=value.last_accepted_commit.slice(0,9);$('checkpoint').title=value.last_accepted_commit;
@@ -135,62 +161,97 @@
  }
  async function select(id){
   if(busy||!idOk(id))return;
-  const g=++generation;selected=id;state=null;profile=null;clearContext();$('create').hidden=true;$('empty').hidden=true;$('detail').hidden=false;$('session-title').textContent='Session '+id.slice(0,8);$('session-task').textContent='Loading…';$('frozen-profile').textContent='';renderList(lastRows);controls();
+  profileLoadFailed=false;
+  const g=++generation;loadingProfile=g;selected=id;state=null;profile=null;clearContext();$('create').hidden=true;$('empty').hidden=true;$('detail').hidden=false;$('session-title').textContent='Session '+id.slice(0,8);$('session-task').textContent='Loading…';$('frozen-profile').textContent='';$('state').textContent='Loading';$('state').dataset.tone='normal';for(const field of ['iteration','failures','checkpoint'])$(field).textContent='—';$('checkpoint').title='';$('progress').max=1;$('progress').value=0;$('state-help').textContent='Loading session state…';renderList(lastRows);controls();
   try{const [s,p]=await Promise.all([api('/sessions/'+id),api('/sessions/'+id+'/profile')]);if(g!==generation)return;profile=p;sessionNames.set(id,p.profile.project.name);renderList(lastRows);$('session-title').textContent=p.profile.project.name;$('session-task').textContent=p.task||'';$('frozen-profile').textContent=pretty(p.profile);renderState(state&&state.revision>s.revision?state:s);}
-  catch(e){if(g===generation)message(e.message);}
+  catch(e){if(g===generation){profileLoadFailed=true;$('session-task').textContent='Session profile could not be loaded.';message(e.message);}}
+  finally{if(loadingProfile===g)loadingProfile=null;controls();}
  }
  async function refresh(force=true){
   const fast=busy||!!batchInfo.active||active.has(state?.state);
   const interval=fast?2000:document.hidden?15000:6000;
-  if(refreshing||(!force&&performance.now()-lastPoll<interval))return;
+  if(authExpired||refreshing||(!force&&performance.now()-lastPoll<interval))return;
   refreshing=true;lastPoll=performance.now();const g=generation;
-  try{const [rows,info]=await Promise.all([api('/sessions'),api('/automation')]);batchInfo=info;connected=true;$('connection').textContent='Local · connected';renderList(rows);
+  try{const [rows,info]=await Promise.all([api('/sessions'),api('/automation')]);if(authExpired)return;batchInfo=info;connected=true;$('connection').textContent='Local · connected';renderList(rows);
+   if(initialSelection){initialSelection=false;if(g===generation&&!selected&&$('create').hidden){const candidate=rows.find(row=>row.session_id===info.active?.session_id)||rows.find(row=>!terminal.has(row.state))||rows[0];if(candidate&&idOk(candidate.session_id))await select(candidate.session_id);}}
    if(selected&&g===generation){const id=selected;const value=rows.find(row=>row.session_id===id)||await api('/sessions/'+id);if(g===generation&&selected===id&&(!state||value.revision>=state.revision))renderState(value);}
-  }catch(e){$('connection').textContent='Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;controls();}
+  }catch(e){$('connection').textContent=authExpired?'Token expired; reopen launch URL':'Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;controls();}
  }
  async function action(fn){
   if(busy||!connected||batchInfo.active)return;busy=true;controls();renderList(lastRows);message('Working locally…');
-  try{await fn();message('Operation finished. Review current session state.');}
+  try{const outcome=await fn();message(typeof outcome==='string'?outcome:'Operation finished. Review current session state.');}
   catch(e){message(e.message+' — inspect the session before retrying.');}
-  finally{busy=false;controls();await refresh();}
+  finally{busy=false;controls();renderList(lastRows);await refresh();}
  }
- async function readJson(file,limit){if(!file||file.size>limit)throw Error('Select a JSON file within size limit.');return JSON.parse(await file.text());}
+ function clearResponse(){ $('envelope').value='';$('patch').value='';invalidate(); }
+ function updateManualFormat(){
+  const bundle=$('manual-format').value==='bundle';
+  $('separate-patch').hidden=bundle;$('response-label').textContent=bundle?'Response bundle JSON':'Response envelope JSON';
+  $('response-hint').textContent=bundle?'Select one JSON file containing envelope and patch.':'Select the JSON envelope and matching patch file.';
+  clearResponse();$('prompt-output').value='';controls();
+ }
  $('new-session').onclick=()=>showCreate();$('reuse-profile').onclick=()=>{if(profile)showCreate(profile.profile);};
  $('session-search').oninput=()=>renderList(lastRows);
  $('mode-manual').onclick=()=>showMode('manual');$('mode-codex').onclick=()=>{if(batchInfo.enabled)showMode('codex');};$('close-create').onclick=()=>{$('create').hidden=true;$('empty').hidden=false;};
- $('refresh').onclick=refresh;
+ $('refresh').onclick=()=>refresh();
+ $('retry-session').onclick=()=>{if(selected&&!busy)select(selected);};
  $('start-approval').onchange=controls;$('submit-approval').onchange=controls;
- $('policy').onchange=()=>{const mode=$('policy').value;draft.verification.mode=mode;if(mode==='trusted_project')draft.security.require_network_denial=false;else draft.security.require_network_denial=true;$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();};
- for(const id of ['project-name','project-root','scope','argv','task','profile-json'])$(id).oninput=()=>{$('start-approval').checked=false;controls();};
- $('sync-profile').onclick=()=>{try{draft=collect();$('profile-json').value=pretty(draft);$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
- $('apply-profile').onclick=()=>{try{applyProfile(JSON.parse($('profile-json').value));}catch(e){message(e.message);}};
- $('profile-file').onchange=()=>action(async()=>{try{applyProfile(await readJson($('profile-file').files[0],131072));}finally{$('profile-file').value='';}});
+ $('policy').onchange=()=>{const mode=$('policy').value;draft.verification.mode=mode;draft.security.require_network_denial=mode!=='trusted_project';
+  if(!profileJsonDirty){try{draft=collect();}catch(e){/* Keep incomplete visible fields; do not require a full form here. */}$('profile-json').value=pretty(draft);}
+  $('start-approval').checked=false;controls();};
+ for(const id of ['project-name','project-root','scope','argv','task'])$(id).oninput=()=>{$('start-approval').checked=false;controls();};
+ $('profile-json').oninput=()=>{profileJsonDirty=true;$('start-approval').checked=false;controls();};
+ $('sync-profile').onclick=()=>{try{if(profileJsonDirty&&!window.confirm('Discard unapplied JSON edits and use the visible fields?'))return;draft=collect();$('profile-json').value=pretty(draft);profileJsonDirty=false;$('start-approval').checked=false;controls();}catch(e){message(e.message);}};
+ $('apply-profile').onclick=()=>action(async()=>{await applyProfile($('profile-json').value);});
+ $('profile-file').onchange=()=>action(async()=>{try{const file=$('profile-file').files[0];if(!file||file.size>131072)throw Error('Select a JSON profile within 128 KiB.');if(profileJsonDirty&&!window.confirm('Replace unapplied JSON edits with the imported profile?'))return;await applyProfile(await file.text());}finally{$('profile-file').value='';}});
  $('start').onclick=()=>action(async()=>{
+  if(profileJsonDirty)throw Error('Apply or discard pending JSON edits before starting.');
   const p=collect(),task=$('task').value.trim();if(!task||!$('start-approval').checked)throw Error('Task and approval required.');
   if(p.verification.mode!=='trusted_project'||p.security.require_network_denial!==false)throw Error('Choose a supported trusted-project policy explicitly.');
   if(!window.confirm('Authorize execution with your OS permissions? No sandbox.\n\n'+pretty(p)))throw Error('Start cancelled.');
   const s=await api('/sessions',{profile:p,task,approve_trusted:true});$('create').hidden=true;busy=false;await select(s.session_id);busy=true;
+  return s.state==='FAILED'?'Baseline verification failed. Inspect the session before starting another task.':s.state==='WAITING_FOR_PROVIDER'?'Baseline passed. Prepare the first prompt.':'Session created. Review its state before continuing.';
  });
- $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value)});if(id!==selected||revision!==state.revision)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
+ $('generate').onclick=()=>action(async()=>{const id=selected,revision=state.revision;const response=await api('/sessions/'+id+'/prompt',{include:lines($('include').value),bundle:$('manual-format').value==='bundle'});if(id!==selected||revision!==state.revision||response.revision!==revision||response.profile_digest!==profile.digest)throw Error('Session changed; generate again.');$('prompt-output').value=response.prompt;});
  $('include').addEventListener('input',()=>{$('prompt-output').value='';controls();});
- async function copy(text){if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
+ async function copy(text){if(authExpired)throw Error('Reopen the private launch URL.');if(!text||text==='No report selected.')throw Error('Generate or load content first.');await navigator.clipboard.writeText(text);message('Copied locally. Review before sharing.');}
  $('copy-prompt').onclick=()=>copy($('prompt-output').value).catch(e=>message(e.message));
  $('copy-feedback').onclick=()=>copy($('feedback-output').textContent).catch(e=>message(e.message));
+ $('manual-format').onchange=updateManualFormat;$('clear-response').onclick=clearResponse;
  $('envelope').onchange=invalidate;$('patch').onchange=invalidate;
  $('preview-patch').onclick=()=>action(async()=>{
-  invalidate();const revision=state.revision;const session=selected;const envelope=await readJson($('envelope').files[0],262144);const file=$('patch').files[0];
-  if(!envelope||envelope.session_id!==selected||envelope.task_id!==state.task_id||envelope.iteration!==state.iteration+1||envelope.base_commit!==state.last_accepted_commit)throw Error('Response does not match the current session, iteration or checkpoint.');
+  invalidate();const revision=state.revision,session=selected,bundle=$('manual-format').value==='bundle';
+  const jsonFile=$('envelope').files[0],file=$('patch').files[0];
+  if(!jsonFile||jsonFile.size>(bundle?24*1024*1024:256*1024))throw Error('Select a JSON response within the size limit.');
+  const result=await api('/sessions/'+session+'/response/preview?bundle='+bundle,await jsonFile.arrayBuffer(),true);
+  const envelope=result.envelope;
   let bytes=null,preview='';
-  if(envelope.artifact_type==='none'){if(file||envelope.decision!=='DONE')throw Error('No-patch response must be DONE without a patch.');}
-  else{if(envelope.artifact_type!=='unified_diff'||!file||file.name!==envelope.artifact_reference||file.size>profile.profile.execution.max_patch_bytes)throw Error('Select the matching patch within the profile size limit.');bytes=new Uint8Array(await file.arrayBuffer());preview=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
-  if(selected!==session||state.revision!==revision||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
+  if(bundle){
+   if(file)throw Error('Clear the separate patch file when using a bundle.');
+   if(result.patch!==null){preview=result.patch;bytes=new TextEncoder().encode(preview);}
+  }else if(envelope.artifact_type==='none'){
+   if(file)throw Error('Clear the patch file for a no-patch DONE response.');
+  }else{
+   if(!file||file.name!==envelope.artifact_reference||!file.size||file.size>profile.profile.execution.max_patch_bytes)throw Error('Select the matching nonempty patch within the profile size limit.');
+   bytes=new Uint8Array(await file.arrayBuffer());preview=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+  }
+  if(bytes&&(bytes.length>profile.profile.execution.max_patch_bytes||!preview.startsWith('diff --git ')||preview.includes('\r')||preview.includes('\0')||!preview.endsWith('\n')))throw Error('Patch must be a Git-style UTF-8 LF diff within the size limit.');
+  if(selected!==session||state.revision!==revision||result.revision!==revision||result.profile_digest!==profile.digest||state.state!=='WAITING_FOR_PROVIDER')throw Error('Session changed during review; review again.');
   reviewed={envelope,bytes,session,digest:profile.digest,revision};
-  $('patch-preview').textContent=pretty(envelope)+'\n\n'+preview;
+  $('patch-preview').textContent=pretty(envelope)+'\n\n'+(preview||'No patch: run local verification only.');
  });
  function base64(bytes){if(bytes===null)return null;let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value);}
+ function submissionMessage(result){
+  const r=result.feedback,s=result.state.state;
+  if(r.rollback_status==='pass')return 'Verification did not pass. Candidate rolled back to the accepted checkpoint. Review feedback.';
+  if(r.apply_status==='fail')return 'Patch rejected. Review feedback and correct the response before continuing.';
+  if(r.verification_status==='blocked'||s==='RECOVERY_REQUIRED')return 'Verification blocked or recovery required. Inspect the current session.';
+  if(r.verification_status==='pass')return s==='COMPLETED'?'Verification passed. Task completed. Review the accepted checkpoint.':'Verification passed. Review the checkpoint and next action.';
+  return 'Response processed. Review feedback and session state.';
+ }
  $('submit').onclick=()=>action(async()=>{
   if(!reviewed||reviewed.session!==selected||reviewed.revision!==state.revision||reviewed.digest!==profile.digest||!$('submit-approval').checked)throw Error('Review the current response and approval again.');
-  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;$('feedback-output').textContent=pretty(result.feedback);}$('envelope').value='';$('patch').value='';
+  const r=reviewed;invalidate();const result=await api('/sessions/'+selected+'/submit',{envelope:r.envelope,patch_base64:base64(r.bytes),approve_trusted:true,approved_profile_digest:r.digest,expected_revision:r.revision});if(!state||result.state.revision>=state.revision){renderState(result.state);feedbackTicket++;$('feedback-output').textContent=pretty(result.feedback);}$('envelope').value='';$('patch').value='';return submissionMessage(result);
  });
  $('load-feedback').onclick=()=>action(async()=>{const i=Number($('feedback-iteration').value);if(!Number.isInteger(i)||i<1||i>state.iteration)throw Error('Invalid iteration.');const ticket=++feedbackTicket,id=selected;const result=await api('/sessions/'+id+'/feedback/'+i);if(ticket===feedbackTicket&&selected===id)$('feedback-output').textContent=pretty(result);});
  for(const id of ['include','batch-note','batch-calls'])$(id).addEventListener('input',invalidateBatch);
@@ -223,10 +284,18 @@
  }
  $('batch-stop').onclick=stopActive;$('global-stop').onclick=stopActive;
  $('provider-attempts').onclick=()=>action(async()=>{$('attempt-output').textContent=pretty(await api('/sessions/'+selected+'/provider-attempts'));});
- $('inspect').onclick=()=>action(async()=>{const result=await api('/sessions/'+selected+'/inspect');$('inspect-note').textContent=result.recovery_note+'\nBranch: '+result.expected_branch+'\nWorktree: '+result.expected_worktree;const parent=$('events');parent.replaceChildren();for(const event of [...result.events].reverse()){const node=document.createElement('div');node.className='event';node.textContent=event.new_state+' · '+event.outcome;const small=document.createElement('small');small.textContent=event.created_at+' · revision '+event.revision;node.append(small);parent.append(node);}});
+ $('inspect').onclick=()=>action(async()=>{inspectedRevision=null;$('recovery-approval').checked=false;const id=selected;const result=await api('/sessions/'+id+'/inspect');if(id!==selected||result.state.revision!==state.revision)throw Error('Session changed; inspect again.');inspectedRevision=result.state.revision;$('inspect-note').textContent=result.recovery_note+'\nBranch: '+result.expected_branch+'\nWorktree: '+result.expected_worktree;const parent=$('events');parent.replaceChildren();for(const event of [...result.events].reverse()){const node=document.createElement('div');node.className='event';node.textContent=event.new_state+' · '+event.outcome;const small=document.createElement('small');small.textContent=event.created_at+' · revision '+event.revision;node.append(small);parent.append(node);}});
+ $('recovery-approval').onchange=controls;
+ $('reconcile').onclick=()=>action(async()=>{
+  if(state?.state!=='RECOVERY_REQUIRED'||inspectedRevision!==state.revision||!$('recovery-approval').checked)throw Error('Inspect current recovery state and confirm stopped processes first.');
+  const revision=inspectedRevision;inspectedRevision=null;$('recovery-approval').checked=false;
+  const result=await api('/sessions/'+selected+'/control/reconcile',{confirm:true,expected_revision:revision});
+  if(!state||result.revision>=state.revision)renderState(result);
+  $('inspect-note').textContent='Reconciliation returned '+result.state+'. Inspect the current state before proceeding.';
+ });
  document.querySelectorAll('[data-control]').forEach(btn=>btn.onclick=()=>action(async()=>{const name=btn.dataset.control;if(['release','cancel'].includes(name)&&!window.confirm(name==='release'?'Remove only the clean managed worktree? Checkpoint branch is retained.':'Cancel this waiting or paused session?'))throw Error('Cancelled locally.');const result=await api('/sessions/'+selected+'/control/'+name,name==='release'?{confirm:true}:{});if(name!=='release')renderState(result);else $('inspect-note').textContent='Released worktree; retained '+result.retained_branch;invalidate();}));
- fillProfile();controls();
+ fillProfile();updateManualFormat();controls();
  if(!token){$('connection').textContent='Open the private terminal launch URL';message('No local access token.');return;}
- refresh();setInterval(()=>refresh(false),2000);
+ refresh();setInterval(()=>{updateWaitingHint();if(waitExpired())controls();refresh(false);},2000);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 })();

@@ -14,6 +14,7 @@ import secrets
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -23,12 +24,11 @@ from .json_boundary import decode_json_object
 from .store import StateConflict
 from .contracts import Contract, PatchEnvelope, ProjectProfile
 from .feedback import provider_feedback
-from .manual_bridge import MAX_CONTEXT_FILES, prepare_prompt
-from .orchestrator import SessionBusy
-from .patch_engine import RecoveryRequired
-from .verification import ExecutionBlocked
-from .codex_provider import ProviderStopped
+from .manual_bridge import MAX_CONTEXT_FILES, MAX_ENVELOPE_BYTES, prepare_prompt_snapshot
+from .providers import StructuredJSONCodec, MAX_BUNDLE_BYTES, _assert_binding
+from .patches import parse_patch, validate_scope
 from .batch_control import BatchController
+from .diagnostics import diagnose_error
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -43,6 +43,10 @@ class StartRequest(Contract):
 
 class PromptRequest(Contract):
     include: Annotated[list[str], Field(max_length=MAX_CONTEXT_FILES)] = []
+
+
+class ManualPromptRequest(PromptRequest):
+    bundle: bool = False
 
 
 class SubmitRequest(Contract):
@@ -75,7 +79,11 @@ class ReleaseRequest(Contract):
     confirm: bool
 
 
-async def _body(request: Request, model, limit=MAX_JSON_BYTES):
+class ReconcileRequest(ReleaseRequest):
+    expected_revision: Annotated[int, Field(ge=0)]
+
+
+async def _raw_json(request: Request, limit):
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected application/json")
     raw = bytearray()
@@ -83,8 +91,14 @@ async def _body(request: Request, model, limit=MAX_JSON_BYTES):
         if len(chunk) > limit - len(raw):
             raise HTTPException(413, "Request too large")
         raw.extend(chunk)
+    return bytes(raw)
+
+
+async def _body(request: Request, model, limit=MAX_JSON_BYTES):
+    raw = await _raw_json(request, limit)
     try:
-        return model.model_validate(decode_json_object(bytes(raw)))
+        # Large patch bodies must not monopolize the async request loop.
+        return await run_in_threadpool(lambda: model.model_validate(decode_json_object(raw)))
     except (ValidationError, ValueError, RecursionError):
         # Validation errors may contain actual source code, tokens or paths.
         raise HTTPException(422, "Invalid request") from None
@@ -99,15 +113,11 @@ def _session(value):
 async def _call(fn, *args, **kwargs):
     try:
         return await run_in_threadpool(fn, *args, **kwargs)
-    except KeyError:
-        raise HTTPException(404, "Local record not found") from None
-    except (SessionBusy, RecoveryRequired, ExecutionBlocked, ProviderStopped, StateConflict):
-        raise HTTPException(409, "Operation blocked; inspect local session") from None
-    except (ValueError, ValidationError):
-        raise HTTPException(422, "Operation rejected; check inputs and session state") from None
     except Exception as exc:
-        LOG.error("Dashboard operation failed (%s)", type(exc).__name__)
-        raise HTTPException(500, "Local operation failed; inspect session") from None
+        diagnostic = diagnose_error(exc)
+        if diagnostic.status >= 500:
+            LOG.error("Dashboard operation failed (%s)", diagnostic.code)
+        raise HTTPException(diagnostic.status, diagnostic.text()) from None
 
 
 def _dump(model):
@@ -127,6 +137,11 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
                   openapi_url=None)
     app.state.launch_url = origin + "/#token=" + token
     batches = BatchController(engine, codex_transport if provider_tested is True else None)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_parameters(request: Request, exc: RequestValidationError):
+        # FastAPI's default error details can echo untrusted parameter values.
+        return JSONResponse({"detail": "[INVALID_INPUT] Invalid request parameters."}, status_code=422)
 
     @app.middleware("http")
     async def local_boundary(request: Request, call_next):
@@ -240,6 +255,13 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         report = await _call(engine.store.get_report, _session(session_id), iteration)
         return json.loads(provider_feedback(report))
 
+    @app.post("/api/profile/validate", dependencies=auth)
+    async def validate_profile(request: Request):
+        # Parse the original JSON bytes, including duplicate-key rejection.
+        # No project access, profile persistence, or execution authorization.
+        profile = await _body(request, ProjectProfile, 128 * 1024)
+        return {"profile": _dump(profile), "digest": profile_digest(profile)}
+
     @app.post("/api/sessions", dependencies=auth)
     async def start(request: Request):
         body = await _body(request, StartRequest, 256 * 1024)
@@ -252,8 +274,40 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
 
     @app.post("/api/sessions/{session_id}/prompt", dependencies=auth)
     async def prompt(session_id: str, request: Request):
-        body = await _body(request, PromptRequest, 32 * 1024)
-        return {"prompt": await _call(prepare_prompt, engine, _session(session_id), body.include)}
+        body = await _body(request, ManualPromptRequest, 32 * 1024)
+        state, text = await _call(prepare_prompt_snapshot, engine, _session(session_id),
+                                  body.include, bundle=body.bundle)
+        return {"prompt": text, "revision": state.revision,
+                "profile_digest": state.profile_digest}
+
+    @app.post("/api/sessions/{session_id}/response/preview", dependencies=auth)
+    async def response_preview(session_id: str, request: Request, bundle: bool = False):
+        session_id = _session(session_id)
+        raw = await _raw_json(request, MAX_BUNDLE_BYTES if bundle else MAX_ENVELOPE_BYTES)
+
+        def preview():
+            state = engine.store.get(session_id)
+            profile = engine.store.get_profile(session_id)
+            patch = None
+            if bundle:
+                result = StructuredJSONCodec().decode(raw, profile.execution.max_patch_bytes)
+                envelope, patch = result.envelope, result.patch
+            else:
+                envelope = PatchEnvelope.model_validate(decode_json_object(raw))
+            _assert_binding(envelope, state)
+            for path in envelope.expected_files:
+                validate_scope(path, profile.project.allowed_paths, profile.security.protected_paths)
+            if patch is not None:
+                changes = parse_patch(patch, profile.execution.max_patch_bytes)
+                if {change.path for change in changes} != set(envelope.expected_files):
+                    raise ValueError("Declared paths do not match patch")
+            if engine.store.get(session_id).revision != state.revision:
+                raise StateConflict("Session changed during preview")
+            return {"envelope": _dump(envelope), "patch": None if patch is None else patch.decode("utf-8"),
+                    "revision": state.revision, "profile_digest": profile_digest(profile)}
+
+        # No artifact receipt, Git mutation, verification execution or provider call.
+        return await _call(preview)
 
     @app.post("/api/sessions/{session_id}/submit", dependencies=auth)
     async def submit(session_id: str, request: Request):
@@ -271,7 +325,7 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
             if len(body.patch_base64) > ((limit + 2) // 3) * 4:
                 raise HTTPException(413, "Patch too large")
             try:
-                patch = base64.b64decode(body.patch_base64, validate=True)
+                patch = await run_in_threadpool(base64.b64decode, body.patch_base64, validate=True)
             except (ValueError, binascii.Error):
                 raise HTTPException(422, "Invalid patch encoding") from None
             if len(patch) > limit:
@@ -292,6 +346,12 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
                 raise HTTPException(409, "Explicit release confirmation required")
             branch = await _call(engine.release, session_id, confirmed=True)
             return {"released": True, "retained_branch": branch}
+        if action == "reconcile":
+            body = await _body(request, ReconcileRequest, 1024)
+            if not body.confirm:
+                raise HTTPException(409, "Explicit recovery confirmation required")
+            return _dump(await _call(engine.reconcile, session_id, confirmed=True,
+                                     expected_revision=body.expected_revision))
         operations = {"pause": engine.pause, "resume": engine.resume, "cancel": engine.cancel_waiting}
         if action not in operations:
             raise HTTPException(404, "Unknown action")

@@ -163,6 +163,155 @@ def test_simplified_workflow_markup(client):
     assert ids["activity-details"][0] == "details"
     assert ids["attempt-details"][0] == "details"
     assert "reuse-profile" in ids
+    assert "hidden" in ids["retry-session"][1]
+    assert "hidden" in ids["waiting-hint"][1]
     for approval in ("start-approval", "submit-approval",
                      "batch-provider-approval", "batch-trusted-approval"):
         assert "checked" not in ids[approval][1]
+
+
+def test_profile_validation_without_project_access(client):
+    from automation.config import load_profile, profile_digest
+    from pathlib import Path
+    profile = load_profile(Path(__file__).resolve().parents[1] / "config/example.yaml")
+    url = "/api/profile/validate"
+    response = client.post(url, headers=WRITE, json=profile.model_dump(mode="json"))
+    assert response.status_code == 200
+    assert response.json() == {"profile": profile.model_dump(mode="json"),
+                               "digest": profile_digest(profile)}
+    assert client.post(url, headers=AUTH, json=profile.model_dump(mode="json")).status_code == 403
+    assert client.post(url, headers={"Origin": ORIGIN}, json=profile.model_dump(mode="json")).status_code == 401
+    raw = profile.model_dump_json().replace('"schema_version":1', '"schema_version":1,"schema_version":1', 1)
+    assert client.post(url, headers={**WRITE, "Content-Type": "application/json"}, content=raw).status_code == 422
+    assert client.post(url, headers=WRITE, json={"project": {"root": "PRIVATE"}}).status_code == 422
+    assert client.post(url, headers={**WRITE, "Content-Type": "application/json"}, content=b" " * (128 * 1024 + 1)).status_code == 413
+
+
+def test_reconcile_requires_explicit_confirmation_and_revision():
+    from automation.store import StateConflict
+    calls = []
+
+    def reconcile(session, *, confirmed, expected_revision):
+        calls.append((session, confirmed, expected_revision))
+        raise StateConflict("Stale")
+
+    engine = SimpleNamespace(reconcile=reconcile)
+    session = "a"*32
+    url = f"/api/sessions/{session}/control/reconcile"
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        assert c.post(url, headers=WRITE, json={"confirm": True}).status_code == 422
+        assert c.post(url, headers=WRITE, json={"confirm": False, "expected_revision": 2}).status_code == 409
+        assert c.post(url, headers=AUTH, json={"confirm": True, "expected_revision": 2}).status_code == 403
+        assert calls == []
+        assert c.post(url, headers=WRITE, json={"confirm": True, "expected_revision": 2}).status_code == 409
+        assert calls == [(session, True, 2)]
+
+
+def test_manual_response_preview_is_read_only():
+    from automation.config import load_profile, profile_digest
+    from pathlib import Path
+    profile = load_profile(Path(__file__).resolve().parents[1] / "config/example.yaml")
+    session = "a"*32
+    state = SimpleNamespace(session_id=session, task_id="task", iteration=0,
+                            last_accepted_commit="b"*40, state="WAITING_FOR_PROVIDER",
+                            pending_operation_id=None, revision=3)
+    engine = SimpleNamespace(store=SimpleNamespace(get=lambda s: state, get_profile=lambda s: profile))
+    envelope = {"schema_version": 1, "session_id": session, "task_id": "task",
+                "iteration": 1, "base_commit": "b"*40, "decision": "DONE", "summary": "done",
+                "artifact_type": "none", "artifact_reference": None, "expected_files": []}
+    url = f"/api/sessions/{session}/response/preview"
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        expected = {"envelope": envelope, "patch": None, "revision": 3,
+                    "profile_digest": profile_digest(profile)}
+        assert c.post(url, headers=WRITE, json=envelope).json() == expected
+        assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": envelope, "patch": None}).json() == expected
+        assert c.post(url, headers=AUTH, json=envelope).status_code == 403
+        assert c.post(url, headers=WRITE, json={**envelope, "iteration": 2}).status_code == 422
+        raw = '{"envelope":'+__import__("json").dumps(envelope)+',"patch":null,"patch":null}'
+        assert c.post(url+"?bundle=true", headers={**WRITE, "Content-Type": "application/json"}, content=raw).status_code == 422
+        patch = "diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+        patched = {**envelope, "artifact_type": "unified_diff",
+                   "artifact_reference": "change.patch", "expected_files": ["src/a.txt"]}
+        result = c.post(url+"?bundle=true", headers=WRITE, json={"envelope": patched, "patch": patch})
+        assert result.status_code == 200
+        assert result.json()["patch"] == patch
+        assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": {**patched, "expected_files": ["src/b.txt"]}, "patch": patch}).status_code == 422
+        assert c.post(url, headers=WRITE, json={**patched, "expected_files": ["src/.env"]}).status_code == 422
+        assert c.post(url+"?bundle=true", headers=WRITE, json={"envelope": patched, "patch": "not a patch"}).status_code == 422
+
+
+def test_body_validation_uses_worker_thread():
+    import asyncio
+    import threading
+    from automation.dashboard import _body
+
+    class Request:
+        headers = {"content-type": "application/json"}
+
+        async def stream(self):
+            yield b'{"sample":true}'
+
+    class Model:
+        @staticmethod
+        def model_validate(value):
+            return value, threading.get_ident()
+
+    async def check():
+        event_loop_thread = threading.get_ident()
+        value, worker_thread = await _body(Request(), Model, 1024)
+        assert value == {"sample": True}
+        assert worker_thread != event_loop_thread
+
+    asyncio.run(check())
+
+
+def test_safe_error_categories_at_api_boundary():
+    from automation.git import GitError
+    from automation.patch_engine import RecoveryRequired
+    from automation.codex_provider import ProviderUncertain
+    from automation.session_lock import SessionBusy
+    from automation.store import StateConflict
+    from automation.verification import ExecutionBlocked
+    from automation.workspace import WorkspaceError
+    from automation.artifacts import ArtifactConflict
+    import sqlite3
+
+    cases = [(GitError, "GIT_ERROR", 409), (RecoveryRequired, "RECOVERY_REQUIRED", 409),
+             (ProviderUncertain, "PROVIDER_UNCERTAIN", 409), (SessionBusy, "SESSION_BUSY", 409),
+             (StateConflict, "STATE_CONFLICT", 409), (ExecutionBlocked, "EXECUTION_BLOCKED", 409),
+             (WorkspaceError, "WORKSPACE_ERROR", 409), (ArtifactConflict, "ARTIFACT_CONFLICT", 409),
+             (sqlite3.OperationalError, "DATABASE_ERROR", 500), (ValueError, "INVALID_INPUT", 422),
+             (OSError, "LOCAL_IO_ERROR", 500), (RuntimeError, "LOCAL_ERROR", 500)]
+    for kind, code, status in cases:
+        def fail(session):
+            raise kind("PRIVATE path and token")
+        engine = SimpleNamespace(store=SimpleNamespace(get=fail))
+        with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                        client=("127.0.0.1", 12345)) as c:
+            result = c.get("/api/sessions/" + "a"*32, headers=AUTH)
+            assert result.status_code == status
+            assert result.json()["detail"].startswith(f"[{code}]")
+            assert "PRIVATE" not in result.text
+
+
+def test_invalid_query_parameters_do_not_echo_input(client):
+    response = client.get("/api/sessions?limit=PRIVATE_VALUE", headers=AUTH)
+    assert response.status_code == 422
+    assert "PRIVATE_VALUE" not in response.text
+    assert response.json()["detail"].startswith("[INVALID_INPUT]")
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_prompt_returns_snapshot_binding(monkeypatch):
+    from automation import dashboard
+    session = "a"*32
+    snapshot = SimpleNamespace(revision=4, profile_digest="b"*64)
+    monkeypatch.setattr(dashboard, "prepare_prompt_snapshot",
+                        lambda engine, session, include, bundle=False: (snapshot, "fixture"))
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        result = c.post(f"/api/sessions/{session}/prompt", headers=WRITE, json={"include":[]})
+        assert result.status_code == 200
+        assert result.json() == {"prompt":"fixture", "revision":4, "profile_digest":"b"*64}

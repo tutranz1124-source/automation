@@ -14,6 +14,7 @@ from .manual_bridge import load_response, load_task, prepare_prompt
 from .runtime import Runtime, default_runtime
 from .services import build_engine
 from .store import StateStore
+from .diagnostics import diagnose_error
 
 LOG = logging.getLogger("automation")
 
@@ -237,5 +238,5 @@ def main(argv=None) -> int:
         return 130
     except (OSError, ValueError, KeyError, ValidationError, yaml.YAMLError, sqlite3.Error,
             RuntimeError, RecursionError) as exc:
-        LOG.error("Operation failed (%s); inspect local session status if applicable", type(exc).__name__)
+        LOG.error("%s", diagnose_error(exc).text())
         return 1

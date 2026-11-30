@@ -84,3 +84,26 @@ def test_duplicate_manual_envelope_rejected(tmp_path):
                      b'"artifact_type":"none","artifact_reference":null,"expected_files":[]}')
     with pytest.raises(ValueError):
         load_response(path, None, 10000)
+
+
+def test_manual_bundle_prompt(controller):
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Change a file")
+    prompt = prepare_prompt(engine, state.session_id, ["src/a.txt"], bundle=True)
+    context = json.loads(prompt.split("\n\n", 1)[1])
+    assert "exactly two keys" in prompt
+    assert set(context["response_template"]) == {"envelope", "patch"}
+    assert context["response_template"]["envelope"]["session_id"] == state.session_id
+    assert context["selected_source_files"]["src/a.txt"] == "original\n"
+
+
+def test_prompt_snapshot_matches_embedded_binding(controller):
+    from automation.manual_bridge import prepare_prompt_snapshot
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Change a file")
+    snapshot, prompt = prepare_prompt_snapshot(engine, state.session_id, ["src/a.txt"])
+    context = json.loads(prompt.split("\n\n", 1)[1])
+    assert snapshot == state
+    assert context["session_id"] == snapshot.session_id
+    assert context["iteration"] == snapshot.iteration + 1
+    assert context["base_commit"] == snapshot.last_accepted_commit

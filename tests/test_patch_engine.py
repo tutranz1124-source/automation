@@ -197,3 +197,31 @@ def test_hidden_candidate_cannot_be_accepted(context):
         engine.accept(workspace, accept_state, profile, verified_tree=receipt.tree)
     assert store.get("s1", 1).status == "staged"
     assert engine.git.head(workspace.path) == state.last_accepted_commit
+
+
+def test_receipt_read_does_not_reserve_writer_lock(context):
+    import sqlite3
+    from contextlib import closing
+    _, _, _, state, store, _ = context
+    first = receive(context)
+    with closing(sqlite3.connect(store.path, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            writer.execute("UPDATE patch_receipts_v1 SET status='applying' WHERE session=? AND iteration=?",
+                           (state.session_id, state.iteration))
+            # The reader sees committed state while a separate writer holds
+            # its reserved lock. No uncommitted evidence may escape.
+            assert store.get(state.session_id, state.iteration) == first
+        finally:
+            writer.rollback()
+    assert store.get(state.session_id, state.iteration) == first
+
+
+def test_read_only_receipt_still_checks_digest(context):
+    _, _, _, state, store, _ = context
+    receive(context)
+    with store._db() as writer:
+        writer.execute("UPDATE patch_receipts_v1 SET payload=? WHERE session=? AND iteration=?",
+                       (b"changed", state.session_id, state.iteration))
+    with pytest.raises(ArtifactConflict, match="integrity mismatch"):
+        store.get(state.session_id, state.iteration)

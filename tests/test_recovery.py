@@ -36,7 +36,11 @@ def test_reconcile_accepted_ref_without_reapplying(controller, monkeypatch):
     head = git(workspace, "rev-parse", "HEAD").decode().strip()
     with pytest.raises(ValueError):
         engine.reconcile(state.session_id, confirmed=False)
-    result = engine.reconcile(state.session_id, confirmed=True)
+    with pytest.raises(StateConflict, match="revision changed"):
+        engine.reconcile(state.session_id, confirmed=True, expected_revision=state.revision - 1)
+    assert engine.store.get(state.session_id) == state
+    assert engine.artifacts.get(state.session_id, 1).status == "accepting"
+    result = engine.reconcile(state.session_id, confirmed=True, expected_revision=state.revision)
     assert result.state == "COMPLETED"
     assert result.last_accepted_commit == head
     assert engine.artifacts.get(state.session_id, 1).status == "accepted"
