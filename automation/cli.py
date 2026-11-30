@@ -1,4 +1,4 @@
-"""Foundation-only CLI; does not apply patches or launch project commands."""
+"""Local manual bridge CLI. Never connects to an AI website or uploads files."""
 import argparse
 import json
 import logging
@@ -7,20 +7,53 @@ import sqlite3
 import sys
 import yaml
 from pydantic import ValidationError
+
 from .config import load_profile, profile_digest
+from .feedback import provider_feedback
+from .manual_bridge import load_response, load_task, prepare_prompt
 from .runtime import Runtime, default_runtime
+from .services import build_engine
 from .store import StateStore
 
 LOG = logging.getLogger("automation")
 
 
+def _json(value):
+    print(json.dumps(value, ensure_ascii=True, indent=2))
+
+
+def _state(state):
+    _json(state.model_dump(mode="json"))
+
+
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Local AI Orchestrator — foundation")
+    parser = argparse.ArgumentParser(description="Local AI Orchestrator — experimental manual bridge")
     parser.add_argument("--runtime", type=Path, default=None)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
     validate = sub.add_parser("validate-profile", help="Validate profile shape without executing anything")
     validate.add_argument("profile", type=Path)
+    start = sub.add_parser("start", help="Create worktree and run baseline for a trusted project")
+    start.add_argument("profile", type=Path)
+    start.add_argument("--task-file", type=Path, required=True)
+    start.add_argument("--approve-trusted", action="store_true",
+                       help="Explicitly permit trusted project commands with your OS permissions")
+    ls = sub.add_parser("list", help="List recent local sessions")
+    ls.add_argument("--limit", type=int, default=100)
+    for name in ("status", "inspect", "pause", "resume", "cancel", "release", "prompt", "submit", "feedback"):
+        p = sub.add_parser(name)
+        p.add_argument("session")
+        if name == "release":
+            p.add_argument("--confirm", action="store_true", help="Remove verified clean worktree; retain branch")
+        if name == "prompt":
+            p.add_argument("--include", action="append", default=[], help="Explicit accepted source path to include")
+        if name == "submit":
+            p.add_argument("envelope", type=Path)
+            p.add_argument("--patch", type=Path)
+            p.add_argument("--approve-trusted", action="store_true",
+                           help="Reapprove frozen local command profile for this invocation")
+        if name == "feedback":
+            p.add_argument("--iteration", type=int)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
@@ -28,13 +61,52 @@ def main(argv=None) -> int:
             profile = load_profile(args.profile)
             print(json.dumps({"valid": True, "profile_digest": profile_digest(profile),
                               "execution_available": False}))
-        else:
-            runtime = Runtime.initialize(args.runtime or default_runtime())
-            StateStore(runtime.database).initialize()
+            return 0
+        runtime = Runtime.initialize(args.runtime or default_runtime())
+        store = StateStore(runtime.database)
+        store.initialize()
+        if args.command == "init":
             print(json.dumps({"initialized": True, "runtime": str(runtime.root),
                               "execution_available": False}))
+        elif args.command == "list":
+            _json([s.model_dump(mode="json") for s in store.list_sessions(limit=args.limit)])
+        elif args.command == "status":
+            _state(store.get(args.session))
+        elif args.command == "feedback":
+            state = store.get(args.session)
+            iteration = args.iteration if args.iteration is not None else state.iteration
+            print(provider_feedback(store.get_report(args.session, iteration)))
+        else:
+            engine = build_engine(runtime)
+            if args.command == "start":
+                state = engine.start(load_profile(args.profile), confirmed=args.approve_trusted,
+                                     task_text=load_task(args.task_file))
+                _state(state)
+            elif args.command == "prompt":
+                # Local preview only. Review contents before copying to a provider.
+                print(prepare_prompt(engine, args.session, args.include))
+            elif args.command == "submit":
+                profile = store.get_profile(args.session)
+                envelope, patch = load_response(args.envelope, args.patch, profile.execution.max_patch_bytes)
+                approval = engine.approve(args.session, confirmed=args.approve_trusted)
+                state, report = engine.submit(args.session, envelope, patch, approval)
+                _json({"state": state.model_dump(mode="json"),
+                       "feedback": json.loads(provider_feedback(report))})
+            elif args.command == "inspect":
+                _json(engine.inspect(args.session))
+            elif args.command == "pause":
+                _state(engine.pause(args.session))
+            elif args.command == "resume":
+                _state(engine.resume(args.session))
+            elif args.command == "cancel":
+                _state(engine.cancel_waiting(args.session))
+            elif args.command == "release":
+                _json({"released": True, "retained_branch": engine.release(args.session, confirmed=args.confirm)})
         return 0
-    except (OSError, ValueError, ValidationError, yaml.YAMLError, sqlite3.Error, RuntimeError, RecursionError) as exc:
-        # Never print raw configuration inputs, credentials or YAML snippets.
-        LOG.error("Operation failed (%s)", type(exc).__name__)
+    except KeyboardInterrupt:
+        LOG.error("Interrupted; inspect session before further work")
+        return 130
+    except (OSError, ValueError, KeyError, ValidationError, yaml.YAMLError, sqlite3.Error,
+            RuntimeError, RecursionError) as exc:
+        LOG.error("Operation failed (%s); inspect local session status if applicable", type(exc).__name__)
         return 1

@@ -4,6 +4,7 @@ Only trusted local callers can supply approvals. No provider can choose
 commands, worktree identity, state transitions or checkpoint acceptance.
 """
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -18,13 +19,15 @@ from .git import GitError
 from .patch_engine import PatchEngine, RecoveryRequired
 from .paths import reject_redirect
 from .store import StateStore, utc_now
+from .session_lock import SessionBusy, session_lock
 from .verification import VerificationEngine, LocalApproval, ExecutionBlocked, approve_local
 from .workspace import ManagedWorkspace, WorkspaceManager
 
 _EDGES = {
     "INITIALIZED": {"COLLECTING_CONTEXT"},
     "COLLECTING_CONTEXT": {"VERIFYING"},
-    "WAITING_FOR_PROVIDER": {"VALIDATING_PATCH", "CANCELLED"},
+    "WAITING_FOR_PROVIDER": {"VALIDATING_PATCH", "CANCELLED", "PAUSED", "FAILED"},
+    "PAUSED": {"WAITING_FOR_PROVIDER", "CANCELLED"},
     "VALIDATING_PATCH": {"CHECKPOINT_CREATED", "VERIFYING", "REPORTING"},
     "CHECKPOINT_CREATED": {"APPLYING"},
     "APPLYING": {"VERIFYING", "REPORTING"},
@@ -35,10 +38,6 @@ _EDGES = {
 }
 _ACTIVE = {"COLLECTING_CONTEXT", "VALIDATING_PATCH", "CHECKPOINT_CREATED",
            "APPLYING", "VERIFYING", "ACCEPTING", "ROLLING_BACK", "REPORTING"}
-
-
-class SessionBusy(RuntimeError):
-    pass
 
 
 class Orchestrator:
@@ -61,20 +60,11 @@ class Orchestrator:
     def _exclusive(self, session_id):
         if not re.fullmatch(r"[0-9a-f]{32}", session_id):
             raise ValueError("Invalid session ID")
-        lock = self.lock_dir / (session_id + ".lock")
-        try:
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError as exc:
-            raise SessionBusy("Session operation active or interrupted") from exc
-        # A crash leaves this lock. No automatic takeover in P4-A.
-        try:
-            with os.fdopen(fd, "w") as stream:
-                stream.write(str(os.getpid()))
-                stream.flush()
-                os.fsync(stream.fileno())
+        with session_lock(self.lock_dir / (session_id + ".guard")):
+            legacy = self.lock_dir / (session_id + ".lock")
+            if legacy.exists() or legacy.is_symlink():
+                raise SessionBusy("Legacy lock requires explicit operator inspection")
             yield
-        finally:
-            lock.unlink()
 
     def _move(self, state, target, outcome, *, operation=False, report=None, **changes):
         if target not in _EDGES.get(state.state, set()) and not (
@@ -98,7 +88,7 @@ class Orchestrator:
 
     def _recover(self, session_id):
         current = self.store.get(session_id)
-        if current.state in _ACTIVE:
+        if current.state in _ACTIVE or current.state in {"WAITING_FOR_PROVIDER", "PAUSED"}:
             # Retain the interrupted operation ID for operator reconciliation.
             next_state = RunState.model_validate({
                 **current.model_dump(), "state": "RECOVERY_REQUIRED",
@@ -130,7 +120,7 @@ class Orchestrator:
             "checks": [check.model_dump(mode="json") for check in outcome.checks],
         }, sort_keys=True))
 
-    def start(self, profile: ProjectProfile, *, confirmed: bool, cancelled=lambda: False):
+    def start(self, profile: ProjectProfile, *, confirmed: bool, task_text: str = "", cancelled=lambda: False):
         # Clone the mutable nested configuration and persist canonical root.
         profile = ProjectProfile.model_validate(profile.model_dump())
         origin, common = self.manager._origin(Path(profile.project.root))
@@ -150,7 +140,7 @@ class Orchestrator:
             pending_operation_id=None, revision=0, updated_at=utc_now(), stop_reason=None,
         )
         with self._exclusive(session_id):
-            state = self.store.create(initial, profile)
+            state = self.store.create(initial, profile, task_text=task_text)
             try:
                 state = self._move(state, "COLLECTING_CONTEXT", "workspace_intent", operation=True)
                 workspace = self.manager.create(origin, token=token, expected_commit=base)
@@ -165,7 +155,7 @@ class Orchestrator:
                                        stop_reason="Baseline verification did not pass")
                 else:
                     state = self._move(state, "WAITING_FOR_PROVIDER", "baseline_passed")
-            except Exception:
+            except BaseException:
                 self._recover(session_id)
                 raise
         return state
@@ -216,11 +206,11 @@ class Orchestrator:
                 raise ValueError("Provider response is stale or mismatched")
             if (envelope.artifact_type == "none") != (data is None):
                 raise ValueError("Artifact payload mismatch")
-            workspace = self._workspace(state, profile)
+            if self._expired(state, profile):
+                self._move(state, "FAILED", "provider_wait_expired", stop_reason="Provider wait expired")
+                raise ValueError("Provider wait expired")
+            workspace = self._assert_clean_or_recover(state, profile)
             self.verifier._check_approval(profile, state, approval, workspace)
-            if (self.manager.git.head(workspace.path) != state.last_accepted_commit
-                    or not self.manager.git.clean(workspace.path, include_ignored=True)):
-                raise RecoveryRequired("Workspace changed while waiting")
             state = self._move(state, "VALIDATING_PATCH", "response_received",
                                iteration=envelope.iteration)
             try:
@@ -273,13 +263,102 @@ class Orchestrator:
                 return self._report(state, profile, envelope, digest=digest, applied=applied,
                                     verified="pass", checks=outcome.checks, paths=paths,
                                     commit=commit, success=True)
-            except Exception:
+            except BaseException:
                 self._recover(session_id)
                 raise
 
     def cancel_waiting(self, session_id):
         with self._exclusive(session_id):
             state = self.store.get(session_id)
-            if state.state != "WAITING_FOR_PROVIDER":
-                raise ValueError("Only a waiting session may be cancelled here")
+            if state.state not in {"WAITING_FOR_PROVIDER", "PAUSED"}:
+                raise ValueError("Only a waiting or paused session may be cancelled here")
             return self._move(state, "CANCELLED", "local_cancel", stop_reason="Cancelled locally")
+
+    @staticmethod
+    def _expired(state, profile):
+        updated = datetime.fromisoformat(state.updated_at)
+        if updated.tzinfo is None:
+            raise RecoveryRequired("Invalid waiting timestamp")
+        age = (datetime.now(timezone.utc) - updated).total_seconds()
+        return age >= profile.execution.provider_timeout_seconds
+
+    def _assert_clean_or_recover(self, state, profile):
+        try:
+            workspace = self._workspace(state, profile)
+            if (self.manager.git.head(workspace.path) != state.last_accepted_commit
+                    or not self.manager.git.clean(workspace.path, include_ignored=True)):
+                raise RecoveryRequired("Managed workspace differs from accepted checkpoint")
+            return workspace
+        except Exception:
+            self._recover(state.session_id)
+            raise
+
+    def pause(self, session_id):
+        with self._exclusive(session_id):
+            state = self.store.get(session_id)
+            if state.state != "WAITING_FOR_PROVIDER":
+                raise ValueError("Only waiting sessions may be paused")
+            profile = self.store.get_profile(session_id)
+            if self._expired(state, profile):
+                return self._move(state, "FAILED", "provider_wait_expired",
+                                  stop_reason="Provider wait expired")
+            self._assert_clean_or_recover(state, profile)
+            return self._move(state, "PAUSED", "local_pause")
+
+    def resume(self, session_id):
+        with self._exclusive(session_id):
+            state = self.store.get(session_id)
+            profile = self.store.get_profile(session_id)
+            if state.state == "PAUSED":
+                self._assert_clean_or_recover(state, profile)
+                return self._move(state, "WAITING_FOR_PROVIDER", "local_resume")
+            if state.state == "WAITING_FOR_PROVIDER":
+                if self._expired(state, profile):
+                    return self._move(state, "FAILED", "provider_wait_expired",
+                                      stop_reason="Provider wait expired")
+                self._assert_clean_or_recover(state, profile)
+                return state
+            if state.state == "REPORTING" and state.pending_operation_id is None:
+                # The report and accepted HEAD were persisted atomically. Only
+                # finalize this already completed operation; never replay Git.
+                self._assert_clean_or_recover(state, profile)
+                return self._finish_report(state, self.store.get_report(session_id, state.iteration))
+            if state.state in _ACTIVE:
+                self._recover(session_id)
+                return self.store.get(session_id)
+            raise ValueError("Session is not resumable")
+
+    def release(self, session_id, *, confirmed: bool):
+        if confirmed is not True:
+            raise ValueError("Explicit release confirmation required")
+        with self._exclusive(session_id):
+            state = self.store.get(session_id)
+            if state.state not in {"COMPLETED", "FAILED", "CANCELLED"} or state.pending_operation_id:
+                raise ValueError("Only terminal sessions with no pending operation can be released")
+            workspace = self._workspace(state, self.store.get_profile(session_id))
+            if self.manager.git.head(workspace.path) != state.last_accepted_commit:
+                raise RecoveryRequired("Release HEAD mismatch")
+            # Non-forced Git removal; branch and all checkpoints are retained.
+            self.manager.release_clean(workspace)
+            return workspace.branch
+
+    def inspect(self, session_id):
+        # Inspection is read-only. A busy session is not mistaken for a crash.
+        with self._exclusive(session_id):
+            state = self.store.get(session_id)
+            receipt = None
+            if state.iteration:
+                try:
+                    r = self.artifacts.get(session_id, state.iteration)
+                    receipt = {"digest": r.digest, "status": r.status, "tree": r.tree,
+                               "operation_id": r.operation}
+                except KeyError:
+                    pass
+            return {
+                "state": state.model_dump(mode="json"),
+                "expected_worktree": str(self.manager.worktrees / state.worktree_id),
+                "expected_branch": "automation/" + state.worktree_id,
+                "receipt": receipt,
+                "events": self.store.history(session_id, limit=1000),
+                "recovery_note": "Inspection does not prove process exit or external side-effect cleanup.",
+            }

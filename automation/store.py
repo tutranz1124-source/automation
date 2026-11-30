@@ -10,7 +10,7 @@ import sqlite3
 from .config import profile_digest, profile_json
 from .contracts import ProjectProfile, RunState, VerificationReport
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED"}
 
 
@@ -76,6 +76,9 @@ class StateStore:
                     PRIMARY KEY(session_id, operation_id)
                 )""")
                 db.execute("PRAGMA user_version=2")
+            if version <= 2:
+                db.execute("ALTER TABLE sessions ADD COLUMN task_text TEXT NOT NULL DEFAULT ''")
+                db.execute("PRAGMA user_version=3")
 
     @staticmethod
     def _event(db, state, prior, outcome, operation_id):
@@ -84,7 +87,9 @@ class StateStore:
             outcome, state.updated_at, state.model_dump_json()
         ))
 
-    def create(self, state: RunState, profile: ProjectProfile) -> RunState:
+    def create(self, state: RunState, profile: ProjectProfile, *, task_text: str = "") -> RunState:
+        if not isinstance(task_text, str) or len(task_text) > 16000 or "\x00" in task_text:
+            raise ValueError("Invalid task text")
         if (state.state != "INITIALIZED" or state.revision != 0 or state.iteration != 0
                 or state.consecutive_failures != 0 or state.pending_operation_id is not None
                 or state.candidate_commit is not None or state.stop_reason is not None
@@ -93,8 +98,8 @@ class StateStore:
             raise ValueError("Invalid initial state or profile digest")
         state = RunState.model_validate({**state.model_dump(), "updated_at": utc_now()})
         with self.connection(write=True) as db:
-            db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", (
-                state.session_id, 0, profile_json(profile), state.model_dump_json()
+            db.execute("INSERT INTO sessions (session_id, revision, profile_json, state_json, task_text) VALUES (?, ?, ?, ?, ?)", (
+                state.session_id, 0, profile_json(profile), state.model_dump_json(), task_text)
             ))
             self._event(db, state, None, "created", None)
         return state
@@ -177,3 +182,17 @@ class StateStore:
         if row is None:
             raise KeyError((session_id, iteration))
         return VerificationReport.model_validate_json(row["report_json"])
+
+    def get_task(self, session_id: str) -> str:
+        with self.connection() as db:
+            row = db.execute("SELECT task_text FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+        if row is None:
+            raise KeyError(session_id)
+        return row["task_text"]
+
+    def list_sessions(self, *, limit: int = 100) -> list[RunState]:
+        if not 1 <= limit <= 1000:
+            raise ValueError("Invalid session limit")
+        with self.connection() as db:
+            rows = db.execute("SELECT state_json FROM sessions ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
+        return [RunState.model_validate_json(row["state_json"]) for row in rows]
