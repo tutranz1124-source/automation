@@ -12,6 +12,7 @@
  };
  let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
  const sessionNames=new Map();
+ let recentProfiles=[];
  let listKey="", feedbackTicket=0, lastPoll=0, profileJsonDirty=false, inspectedRevision=null, loadingProfile=null, profileLoadFailed=false, initialSelection=true, authExpired=false;
  let draft=structuredClone(defaults), selected=null, state=null, profile=null, reviewed=null, busy=false, generation=0, refreshing=false, connected=false;
  const terminal=new Set(['COMPLETED','FAILED','CANCELLED']);
@@ -38,6 +39,9 @@
   updateWaitingHint();
   $('start').disabled=!ready||profileJsonDirty||!$('start-approval').checked||$('policy').value!=='trusted_project';
   $('start-approval').disabled=!ready||profileJsonDirty;
+  $('recent-profile').disabled=!ready||!recentProfiles.length;
+  $('load-recent-profile').disabled=!ready||!recentProfiles.some(p=>p.session_id===$('recent-profile').value);
+  $('refresh-recent-profiles').disabled=!ready;
   $('profile-edit-status').textContent=profileJsonDirty?'Unapplied JSON edits — Apply profile or explicitly discard them before starting.':'No unapplied JSON edits. Review visible fields and execution policy.';
   $('new-session').disabled=!ready;
   $('reuse-profile').disabled=!ready||!profile;
@@ -116,8 +120,27 @@
   draft.verification.mode='blocked';draft.security.require_network_denial=true;
   generation++;selected=null;state=null;profile=null;loadingProfile=null;profileLoadFailed=false;clearContext();fillProfile();$('task').value='';
   $('create-hint').textContent=source?'Profile copied from this session. Review scope and commands, then explicitly select execution policy.':'Use a disposable, clean Git repository for initial testing.';
+  recentProfiles=[];renderRecentProfiles();
   $('scope-settings').open=!source;$('advanced-profile').open=false;
   $('create').hidden=false;$('detail').hidden=true;$('empty').hidden=true;renderList(lastRows);controls();$('task').focus();
+  loadRecentProfiles();
+ }
+ function renderRecentProfiles(){
+  const select=$('recent-profile');select.replaceChildren();
+  const first=document.createElement('option');first.value='';first.textContent='Choose a previous project';select.append(first);
+  for(const entry of recentProfiles){
+   const option=document.createElement('option');option.value=entry.session_id;option.textContent=entry.name+' — '+entry.root;select.append(option);
+  }
+  controls();
+ }
+ async function loadRecentProfiles(){
+  const g=generation;
+  try{
+   const rows=await api('/profiles/recent');
+   if(g!==generation||$('create').hidden)return;
+   recentProfiles=rows.filter(p=>idOk(p.session_id));renderRecentProfiles();
+   $('recent-profile-hint').textContent=recentProfiles.length?'Latest settings from up to 20 projects in the last 100 sessions. Task text is not copied.':'No previous projects yet. Enter settings below.';
+  }catch(e){if(g===generation&&!$('create').hidden)$('recent-profile-hint').textContent='Recent projects unavailable. You can enter settings manually or refresh.';}
  }
  let lastRows=[];
  function renderList(rows){
@@ -191,6 +214,19 @@
   clearResponse();$('prompt-output').value='';controls();
  }
  $('new-session').onclick=()=>showCreate();$('reuse-profile').onclick=()=>{if(profile)showCreate(profile.profile);};
+ $('recent-profile').onchange=controls;
+ $('refresh-recent-profiles').onclick=loadRecentProfiles;
+ $('load-recent-profile').onclick=()=>action(async()=>{
+  const entry=recentProfiles.find(p=>p.session_id===$('recent-profile').value);
+  if(!entry)throw Error('Choose a recent project first.');
+  if(!window.confirm('Replace the current profile settings? Your task text will be preserved. Execution must be approved again.'))return 'Profile unchanged.';
+  const result=await api('/profiles/recent/'+entry.session_id);
+  if(result.source_digest!==entry.digest)throw Error('Saved settings changed; refresh recent projects.');
+  const safe=structuredClone(result.profile);
+  safe.verification.mode='blocked';safe.security.require_network_denial=true;
+  draft=safe;fillProfile();$('scope-settings').open=true;
+  return 'Project settings loaded. Review commands and scope, then select execution policy.';
+ });
  $('session-search').oninput=()=>renderList(lastRows);
  $('mode-manual').onclick=()=>showMode('manual');$('mode-codex').onclick=()=>{if(batchInfo.enabled)showMode('codex');};$('close-create').onclick=()=>{$('create').hidden=true;$('empty').hidden=false;};
  $('refresh').onclick=()=>refresh();

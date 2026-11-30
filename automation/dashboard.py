@@ -255,6 +255,14 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
         report = await _call(engine.store.get_report, _session(session_id), iteration)
         return json.loads(provider_feedback(report))
 
+    @app.get("/api/profiles/recent", dependencies=auth)
+    async def recent_profiles():
+        return await _call(engine.store.recent_project_profiles)
+
+    @app.get("/api/profiles/recent/{session_id}", dependencies=auth)
+    async def reusable_profile(session_id: str):
+        return await _call(engine.store.reusable_profile, _session(session_id))
+
     @app.post("/api/profile/validate", dependencies=auth)
     async def validate_profile(request: Request):
         # Parse the original JSON bytes, including duplicate-key rejection.

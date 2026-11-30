@@ -23,6 +23,10 @@ Runtime defaults to local application data (or XDG data directory on Unix). Over
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
 
+### Reuse recent project settings
+
+In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
+
 ## Experimental manual workflow
 
 Start with a disposable clean Git repository. Copy config/example.yaml to a private profile outside the tool repo. Set its real project root, explicit allowed paths and trusted local verification commands. The example remains blocked. Only for code you trust and after reviewing commands, set verification.mode to trusted_project and security.require_network_denial to false. This is not a sandbox. On Windows use a native executable (e.g. python.exe or node.exe), not .cmd/.bat. Avoid commands that write to the worktree. Save the task in a private UTF-8 text file.

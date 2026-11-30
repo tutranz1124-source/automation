@@ -315,3 +315,18 @@ def test_prompt_returns_snapshot_binding(monkeypatch):
         result = c.post(f"/api/sessions/{session}/prompt", headers=WRITE, json={"include":[]})
         assert result.status_code == 200
         assert result.json() == {"prompt":"fixture", "revision":4, "profile_digest":"b"*64}
+
+
+def test_recent_project_profiles_require_auth_and_return_only_settings():
+    session = "a"*32
+    row = {"session_id": session, "name": "Example", "root": "C:/Example", "digest": "b"*64}
+    settings = {"profile": {"verification": {"mode":"blocked"}}, "source_digest":"b"*64}
+    engine = SimpleNamespace(store=SimpleNamespace(recent_project_profiles=lambda: [row],
+                             reusable_profile=lambda s: settings))
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        assert c.get("/api/profiles/recent").status_code == 401
+        assert c.get("/api/profiles/recent/"+session).status_code == 401
+        assert c.get("/api/profiles/recent", headers=AUTH).json() == [row]
+        assert c.get("/api/profiles/recent/"+session, headers=AUTH).json() == settings
+        assert c.get("/api/profiles/recent/not-a-session", headers=AUTH).status_code == 404
