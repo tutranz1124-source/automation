@@ -4,6 +4,8 @@ The only repository and runtime touched are freshly created for this invocation.
 No Codex process, credentials, network requests or existing project profiles.
 """
 import json
+import os
+import stat
 from pathlib import Path
 import shutil
 import sys
@@ -12,6 +14,7 @@ import tempfile
 from .codex_provider import AttemptLedger, run_batch
 from .contracts import PatchEnvelope, ProjectProfile
 from .providers import StructuredJSONCodec, prepare_request
+from .paths import reject_redirect
 from .runtime import Runtime
 from .services import build_engine
 
@@ -72,6 +75,31 @@ class _FixtureTransport:
                  f"-{before}\n+{after}\n")
         payload = json.dumps({"envelope": envelope.model_dump(mode="json"), "patch": patch}).encode("utf-8")
         return StructuredJSONCodec().decode(payload, max_patch_bytes)
+
+
+def _remove_disposable_tree(root):
+    """Windows Git loose objects may be read-only; never alter external files."""
+    reject_redirect(root)
+
+    def remove_readonly(function, name, error):
+        exc = error[1]
+        path = Path(name)
+        if (os.name != "nt" or not isinstance(exc, PermissionError)
+                or function not in (os.unlink, os.remove)
+                or not path.is_relative_to(root) or not path.resolve(strict=True).is_relative_to(root)):
+            raise exc
+        for ancestor in (path, *path.parents):
+            reject_redirect(ancestor)
+            if ancestor == root:
+                break
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY):
+            raise exc
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+        function(name)
+
+    shutil.rmtree(root, onerror=remove_readonly)
 
 
 def run_demo(*, keep=False):
@@ -173,11 +201,13 @@ def run_demo(*, keep=False):
         output["checks"]["durable_release"] = True
         stage = "cleanup"
         if not keep:
-            shutil.rmtree(root)
+            _remove_disposable_tree(root)
             output["retained_directory"] = None
         output["passed"] = True
     except Exception as exc:
         # Leave any interrupted fixture untouched for investigation. No raw logs.
         output["failed_stage"] = stage
         output["error_type"] = type(exc).__name__
+        if isinstance(exc, OSError):
+            output["error_code"] = getattr(exc, "winerror", None) or exc.errno
     return output

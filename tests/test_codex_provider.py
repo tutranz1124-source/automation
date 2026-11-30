@@ -36,7 +36,7 @@ def test_batch(controller):
     state = run_batch(engine, state.session_id, transport, include=["src/a.txt"],
                       max_calls=3, approved=True, approval=approval,
                       on_iteration=lambda s, r: reports.append(r))
-    assert state.state == "COMPLETED"
+    assert state.state == "COMPLETED", [r.model_dump() for r in reports]
     assert transport.calls == 3
     assert reports[1].rollback_status == "pass"
 

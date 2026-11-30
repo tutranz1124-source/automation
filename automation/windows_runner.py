@@ -7,11 +7,29 @@ from contextlib import ExitStack
 import ctypes as C
 from ctypes import wintypes as W
 import os
+import logging
 from pathlib import Path
 import subprocess
 import time
 
 from .verification import ExecutionBlocked, ProcessResult, _hash_file
+
+
+LOG = logging.getLogger(__name__)
+
+
+def _await_cleanup(active, exited, drain, pipe_closed, *, timeout=5.0):
+    """Do not confuse zero job accounting with a signaled process handle."""
+    deadline = time.monotonic() + timeout
+    while True:
+        had_data = drain()
+        if active() == 0 and exited() and pipe_closed():
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if not had_data:
+            time.sleep(min(0.025, remaining))
 
 
 class STARTUPINFO(C.Structure):
@@ -170,13 +188,17 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
                                     0x80000000, 3, sa, 3, 0, None)
         stack.callback(stdin.Close)
         process = None
+        pipe_closed = False
+        exited_at = None
 
         def active():
             return win32job.QueryInformationJobObject(
                 job, win32job.JobObjectBasicAccountingInformation)["ActiveProcesses"]
 
         def drain():
-            nonlocal truncated
+            nonlocal truncated, pipe_closed
+            if pipe_closed:
+                return False
             try:
                 _, available_bytes, _ = win32pipe.PeekNamedPipe(read, 0)
                 if available_bytes:
@@ -188,6 +210,7 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
             except pywintypes.error as exc:
                 if exc.winerror not in (109, 232, 233):
                     raise
+                pipe_closed = True
             return False
 
         try:
@@ -206,36 +229,43 @@ def run_trusted_windows(command, cwd: Path, scratch: Path, *, timeout: int,
                 had_data = drain()
                 if win32event.WaitForSingleObject(process, 0) == 0:
                     code = win32process.GetExitCodeProcess(process)
+                    if exited_at is None:
+                        exited_at = time.monotonic()
+                    # Process signaling and job accounting may settle in either order.
+                    # Require both and EOF; allow only a short accounting grace.
                     if active():
-                        status = "blocked"
-                        break
-                    # Recheck the pipe after the final process has exited.
-                    # The previous peek may have raced its last stdout write.
-                    if not drain():
+                        if time.monotonic() - exited_at >= 0.5:
+                            status = "blocked"
+                            break
+                    elif pipe_closed:
                         status = "pass" if code == 0 else "fail"
                         break
                 if not had_data:
                     time.sleep(0.02)
-        except (OSError, pywintypes.error):
+        except (OSError, pywintypes.error) as exc:
+            LOG.warning("Windows process operation failed (%s, code=%s)",
+                        type(exc).__name__, getattr(exc, "winerror", None))
             status = "blocked"
         finally:
             try:
                 if active():
                     win32job.TerminateJobObject(job, 1)
-                deadline = time.monotonic() + 5
-                while active() and time.monotonic() < deadline:
-                    time.sleep(0.025)
-                cleanup = active() == 0 and (
-                    process is None or win32event.WaitForSingleObject(process, 0) == 0)
-                if process is not None and cleanup:
-                    code = win32process.GetExitCodeProcess(process)
-                    # Drain finite buffered output even on timeout/cancel. Bound
-                    # this separately in case an external broker still writes.
-                    drain_deadline = time.monotonic() + 0.5
-                    while time.monotonic() < drain_deadline and drain():
-                        pass
-            except (OSError, pywintypes.error):
+                if process is None:
+                    cleanup = active() == 0
+                else:
+                    # Termination can clear ActiveProcesses before the primary
+                    # process handle signals. Wait for both, and inherited pipe EOF.
+                    cleanup = _await_cleanup(
+                        active, lambda: win32event.WaitForSingleObject(process, 0) == 0,
+                        drain, lambda: pipe_closed)
+                    if cleanup:
+                        code = win32process.GetExitCodeProcess(process)
+            except (OSError, pywintypes.error) as exc:
+                LOG.warning("Windows process cleanup failed (%s, code=%s)",
+                            type(exc).__name__, getattr(exc, "winerror", None))
                 cleanup = False
+            if not cleanup:
+                LOG.warning("Windows job cleanup could not be confirmed")
     if not cleanup:
         status = "blocked"
     return ProcessResult(status, code, int((time.monotonic()-started)*1000),
