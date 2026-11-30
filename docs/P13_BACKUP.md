@@ -17,3 +17,7 @@ First verify content and extract into a separate recovery location; never overwr
 ## Deliberate exclusions
 
 Inbox inputs, scratch and interrupted evidence may be valuable; preserve separately for incident recovery, not automatic deletion. Uncommitted/ignored source, unrelated refs, remote changes, credentials, environment files and provider state are outside checkpoint coverage. Full project disaster recovery remains separate. No cloud, auto-retention or automatic cleanup.
+
+## P13.2 implementation
+
+`backup-create DESTINATION --confirm-stopped` requires a new directory and an existing canonical parent. It copies the stopped databases byte-for-byte and validates hashes and SQLite quick checks. Each retained branch is bundled separately and unpacked into a disposable empty bare repository for object and ancestry checks. All source scope, database fingerprints, and captured file hashes are rechecked before the manifest is published. Failed captures retain partial output without a completed manifest; no existing destination is reused. The manifest is an integrity reference, not a signature or power-loss durability guarantee. Bundle size and disk usage depend on reachable history and are not quota-limited. Destination privacy relies on local OS permissions; Windows ACLs are inherited, not independently enforced. Standalone verification and recovery remain P13.3.

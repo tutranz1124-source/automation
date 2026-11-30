@@ -55,7 +55,38 @@ def test_paused_checkpoint_and_dirty_workspace(tmp_path):
     assert not item["worktree_released"]
     assert runtime.database.read_bytes() == before
     assert git.head(origin) == baseline
+    from automation.backup_package import create_checkpoint_backup, file_record
+    import json
+    destination = tmp_path / "checkpoint backup"
+    backup = create_checkpoint_backup(runtime.root, destination, confirmed=True)
+    assert backup["backup_created"], backup["blockers"]
+    assert not backup["restore_verified"]
+    manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["checkpoints"][0]["accepted_commit"] == baseline
+    assert manifest["checkpoints"][0]["bundle"] == "checkpoints/00001.bundle"
+    for record in manifest["files"]:
+        assert file_record(destination / record["path"]) == {k: record[k] for k in ("bytes", "sha256")}
+    assert runtime.database.read_bytes() == before
+    assert git.head(origin) == baseline
+    assert not create_checkpoint_backup(runtime.root, destination, confirmed=True)["backup_created"]
+    assert not create_checkpoint_backup(runtime.root, origin / "backup", confirmed=True)["backup_created"]
+    assert not (origin / "backup").exists()
     workspace = engine.manager.worktrees / state.worktree_id
     (workspace / "src" / "a.txt").write_bytes(b"uncommitted\n")
     assert not inspect_backup(runtime.root, confirmed=True)["plan_ready"]
     assert (workspace / "src" / "a.txt").read_bytes() == b"uncommitted\n"
+
+
+def test_backup_requires_confirmation_and_new_separate_destination(tmp_path):
+    from automation.backup_package import create_checkpoint_backup
+    root = Runtime.initialize(tmp_path / "runtime").root
+    StateStore(root / "state.sqlite3").initialize()
+    destination = tmp_path / "backup"
+    assert not create_checkpoint_backup(root, destination)["backup_created"]
+    assert not destination.exists()
+    assert not create_checkpoint_backup(root, root / "backup", confirmed=True)["backup_created"]
+    assert not (root / "backup").exists()
+    report = create_checkpoint_backup(root, destination, confirmed=True)
+    assert report["backup_created"], report["blockers"]
+    assert (destination / "state.sqlite3").read_bytes() == (root / "state.sqlite3").read_bytes()
+    assert (destination / "manifest.json").is_file()

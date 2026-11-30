@@ -71,7 +71,15 @@ No installer, application update daemon, public release tag or automatic runtime
 
 ### Backup inventory (offline)
 
-Run `start.bat backup-plan --confirm-stopped` only after stopping all runtime and target repository writers. It checks the database scope and verifies each paused or terminal session against its retained Git checkpoint. The local report contains repository paths and commit identities; keep it private. It creates no backup and does not prove restoration or process shutdown. See [P13 backup design](docs/P13_BACKUP.md).
+Run `start.bat backup-plan --confirm-stopped` only after stopping all runtime and target repository writers. It checks the database scope and verifies each paused or terminal session against its retained Git checkpoint. The local report contains repository paths and commit identities; keep it private. It creates no backup and does not prove restoration or process shutdown.
+
+To capture the verified scope, use a new private destination outside the runtime and every target repository, with an existing parent directory:
+
+```bat
+start.bat backup-create "D:\PrivateBackups\workbench-001" --confirm-stopped
+```
+
+The command copies stopped databases, creates one self-contained Git bundle per checkpoint, verifies each bundle in an empty disposable bare repository and records SHA-256 and sizes in a final manifest. It will not overwrite an existing destination; partial output is retained without a completed manifest on failure. Keep backups private: database contents and full reachable checkpoint history are not encrypted by the application. Keep repository writers stopped throughout. No automatic restore, live session relocation, remote upload, disk quota or retention policy is introduced. See [P13 backup design](docs/P13_BACKUP.md).
 
 ## Local dashboard
 

@@ -36,6 +36,10 @@ def main(argv=None) -> int:
     backup = sub.add_parser("backup-plan", help="Inspect offline backup scope and accepted checkpoints")
     backup.add_argument("--confirm-stopped", action="store_true",
                         help="Confirm all runtime and target repository writers are stopped")
+    create_backup = sub.add_parser("backup-create", help="Create a private offline checkpoint backup")
+    create_backup.add_argument("destination", type=Path)
+    create_backup.add_argument("--confirm-stopped", action="store_true",
+                               help="Confirm all runtime and target repository writers are stopped")
     update = sub.add_parser("update-check", help="Inspect offline runtime metadata before an update")
     update.add_argument("--confirm-stopped", action="store_true",
                         help="Confirm all orchestrator, runner and provider processes are stopped")
@@ -133,6 +137,12 @@ def main(argv=None) -> int:
             from .storage import storage_inventory
             _json(storage_inventory(args.runtime or default_runtime()))
             return 0
+        if args.command == "backup-create":
+            from .backup_package import create_checkpoint_backup
+            result = create_checkpoint_backup(args.runtime or default_runtime(), args.destination,
+                                              confirmed=args.confirm_stopped)
+            _json(result)
+            return 0 if result["backup_created"] else 1
         if args.command == "backup-plan":
             from .backup_plan import inspect_backup
             result = inspect_backup(args.runtime or default_runtime(), confirmed=args.confirm_stopped)
