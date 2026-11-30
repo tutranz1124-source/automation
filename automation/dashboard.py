@@ -180,6 +180,14 @@ def create_app(engine, *, port: int = 8765, token: str | None = None) -> FastAPI
         task = await _call(engine.store.get_task, _session(session_id))
         return {"profile": _dump(value), "digest": profile_digest(value), "task": task}
 
+    @app.get("/api/sessions/{session_id}/provider-attempts", dependencies=auth)
+    async def provider_attempts(session_id: str):
+        from .codex_provider import AttemptLedger
+        session_id = _session(session_id)
+        await _call(engine.store.get, session_id)
+        ledger = await _call(AttemptLedger, engine.store)
+        return await _call(ledger.history, session_id)
+
     @app.get("/api/sessions/{session_id}/inspect", dependencies=auth)
     async def inspect(session_id: str):
         return await _call(engine.inspect, _session(session_id))

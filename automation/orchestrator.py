@@ -198,6 +198,8 @@ class Orchestrator:
         with self._exclusive(session_id):
             state = self.store.get(session_id)
             profile = self.store.get_profile(session_id)
+            from .codex_provider import assert_provider_idle
+            assert_provider_idle(self.store, session_id)
             if expected_revision is not None and state.revision != expected_revision:
                 raise ValueError("Session revision changed before submission")
             if state.state != "WAITING_FOR_PROVIDER" or state.pending_operation_id:
@@ -339,6 +341,8 @@ class Orchestrator:
             raise ValueError("Confirm all interrupted processes have stopped before reconciliation")
         from .recovery import reconcile_checkpoint
         with self._exclusive(session_id):
+            from .codex_provider import assert_provider_idle
+            assert_provider_idle(self.store, session_id)
             return reconcile_checkpoint(self, session_id)
 
     def release(self, session_id, *, confirmed: bool):
@@ -346,6 +350,8 @@ class Orchestrator:
             raise ValueError("Explicit release confirmation required")
         from .recovery import release_workspace
         with self._exclusive(session_id):
+            from .codex_provider import assert_provider_idle
+            assert_provider_idle(self.store, session_id)
             return release_workspace(self, session_id)
 
     def inspect(self, session_id):

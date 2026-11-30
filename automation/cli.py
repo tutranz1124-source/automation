@@ -76,6 +76,14 @@ def main(argv=None) -> int:
     codex.add_argument("--approve-provider", action="store_true",
                        help="Authorize sending task and selected source, including later revisions, to Codex")
     codex.add_argument("--approve-trusted", action="store_true")
+    codex.add_argument("--confirm-provider-tested", action="store_true",
+                       help="Attest installed-version permissions were tested locally on a disposable project")
+    attempts = sub.add_parser("provider-attempts", help="List local provider attempt metadata")
+    attempts.add_argument("session")
+    ack = sub.add_parser("provider-ack", help="Resolve interrupted provider attempt without retrying it")
+    ack.add_argument("session")
+    ack.add_argument("iteration", type=int)
+    ack.add_argument("--confirm-stopped", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
@@ -143,8 +151,20 @@ def main(argv=None) -> int:
                            "feedback": json.loads(provider_feedback(report))})
                 state = run_batch(engine, args.session, transport, include=args.include,
                                   max_calls=args.max_calls, approved=args.approve_provider,
-                                  approval=approval, on_iteration=iteration_finished)
+                                  approval=approval, on_iteration=iteration_finished,
+                                  compatibility_confirmed=args.confirm_provider_tested)
                 _state(state)
+            elif args.command == "provider-attempts":
+                from .codex_provider import AttemptLedger
+                _json(AttemptLedger(store).history(args.session))
+            elif args.command == "provider-ack":
+                from .codex_provider import AttemptLedger
+                from .session_lock import session_lock
+                with session_lock(engine.lock_dir / "codex-provider.guard"), engine._exclusive(args.session):
+                    store.get(args.session)
+                    AttemptLedger(store).acknowledge(args.session, args.iteration,
+                                                     confirmed=args.confirm_stopped)
+                _json({"acknowledged": True, "retry_allowed": False})
             elif args.command == "inspect":
                 _json(engine.inspect(args.session))
             elif args.command == "pause":

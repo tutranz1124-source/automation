@@ -57,7 +57,7 @@ Review the generated prompt and provider response before use. These commands nev
 Use only a disposable project until all release gates pass. Install the official Codex CLI and sign in with ChatGPT using a separate private CODEX_HOME, following the official CLI documentation. Select a native executable rather than an npm .cmd wrapper. Do not reuse a normal Codex home: enforcing the login method may affect existing authentication. Preview the context with provider-prompt. Then, if you authorize external disclosure of the selected context and trusted local execution:
 
 ```bat
-start.bat codex-run SESSION_ID --executable "C:\Tools\codex.exe" --codex-home "C:\Private\codex-automation" --include src/example.py --max-calls 1 --approve-provider --approve-trusted
+start.bat codex-run SESSION_ID --executable "C:\Tools\codex.exe" --codex-home "C:\Private\codex-automation" --include src/example.py --max-calls 1 --approve-provider --approve-trusted --confirm-provider-tested
 ```
 
 The paths are examples. Each call uses the existing session's iteration and failure limits. No API-key fallback, automatic retry, push or merge. If the installed CLI does not support the restricted permission configuration, use the manual bridge rather than weakening permissions. See [P6-B integration and limitations](docs/P6B_CODEX.md).
@@ -70,3 +70,5 @@ The paths are examples. Each call uses the existing session's iteration and fail
 - [Example profile](config/example.yaml)
 
 Git worktrees and Job Objects are not security sandboxes. No auto-push or merge. Never commit real profiles, task text, patches, logs, credentials or runtime data to this public repository.
+
+Provider attempts: `start.bat provider-attempts SESSION_ID`. If an attempt remains started/uncertain, inspect processes locally; only after confirming they and descendants stopped use `start.bat provider-ack SESSION_ID ITERATION --confirm-stopped`. This does not allow an automatic retry. Live provider launch requires attestation of installed-version permission tests; help/login preflight alone is not a sandbox test. See docs/P7C1_PROVIDER.md.

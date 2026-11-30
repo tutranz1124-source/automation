@@ -13,6 +13,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import time
+import re
+import shutil
 
 from .config import profile_digest
 from .manual_bridge import read_regular
@@ -27,6 +29,33 @@ from .verification import ApprovedCommand, _hash_file, run_trusted_posix
 
 class ProviderStopped(RuntimeError):
     pass
+
+
+class ProviderUncertain(ProviderStopped):
+    """Process cleanup is not proven; preserve scratch and block further execution."""
+
+
+def _runner():
+    if os.name == "nt":
+        from .windows_runner import run_trusted_windows
+        return run_trusted_windows
+    if os.name == "posix":
+        return run_trusted_posix
+    raise ProviderStopped("Provider process containment unavailable")
+
+
+def _checked_run(command, scratch, *, timeout, cancelled, env, input_path=None):
+    runner = _runner()
+    try:
+        result = runner(command, scratch, scratch, timeout=timeout, max_bytes=64 * 1024,
+                        cancelled=cancelled, input_path=input_path, launch_env=env)
+    except BaseException as exc:
+        raise ProviderUncertain("Provider process outcome uncertain") from exc
+    if not result.cleanup_confirmed:
+        raise ProviderUncertain("Provider cleanup uncertain")
+    if result.status != "pass" or result.exit_code != 0:
+        raise ProviderStopped("Provider stopped; no automatic retry")
+    return result
 
 
 def _separate(left: Path, right: Path):
@@ -81,6 +110,8 @@ class CodexTransport:
     def create(cls, executable: Path, home: Path, scratch_root: Path):
         if not executable.is_absolute() or not home.is_absolute():
             raise ValueError("Specify absolute native Codex executable and dedicated CODEX_HOME")
+        for path in (executable, home, scratch_root):
+            reject_redirect(path)
         executable = executable.resolve(strict=True)
         home = home.resolve(strict=True)
         scratch_root = scratch_root.resolve(strict=True)
@@ -93,37 +124,69 @@ class CodexTransport:
         _separate(home, scratch_root)
         return cls(executable, _hash_file(executable), home, scratch_root)
 
+    def preflight(self, *, timeout, cancelled=lambda: False):
+        """Local capability/authentication probe. Does not prove sandbox efficacy."""
+        deadline = time.monotonic() + timeout
+        scratch = Path(tempfile.mkdtemp(prefix="codex-check-", dir=self.scratch_root))
+        preserve = False
+        try:
+            env = _environment(self.executable, self.home, scratch)
+            def probe(args):
+                remaining = min(15, int(deadline - time.monotonic()))
+                if remaining < 1 or cancelled():
+                    raise ProviderStopped("Preflight timed out or was cancelled")
+                result = _checked_run(
+                    ApprovedCommand("codex", self.executable, self.executable_digest, tuple(args), True),
+                    scratch, timeout=remaining, cancelled=cancelled, env=env)
+                if result.truncated:
+                    raise ProviderStopped("Preflight output exceeded capture limit")
+                return result.log.decode("utf-8", errors="replace")
+            version = probe(["--version"])
+            if not re.search(r"\bcodex(?:-cli)?\s+\d+\.\d+\.\d+", version, re.I):
+                raise ProviderStopped("Unrecognized Codex version output")
+            help_text = probe(["exec", "--help"])
+            required = ("--ephemeral", "--ignore-user-config", "--ignore-rules",
+                        "--skip-git-repo-check", "--output-schema", "--output-last-message")
+            if any(flag not in help_text for flag in required):
+                raise ProviderStopped("Installed Codex lacks required flags")
+            login = probe(["login", "status"])
+            # Refuse unknown/auth-key output. Never print identity or auth output.
+            if not re.search(r"(?im)^\s*logged in using chatgpt\s*$", login):
+                raise ProviderStopped("ChatGPT login not confirmed by supported status output")
+        except ProviderUncertain:
+            preserve = True
+            raise
+        finally:
+            if not preserve:
+                shutil.rmtree(scratch)
+
     def generate(self, request: ProviderRequest, *, timeout: int,
                  max_patch_bytes: int, cancelled=lambda: False) -> ProviderResult:
         if cancelled():
             raise ProviderStopped("Provider cancelled before launch")
         if hashlib.sha256(request.prompt.encode("utf-8")).hexdigest() != request.prompt_digest:
             raise ValueError("Prompt integrity mismatch")
-        with tempfile.TemporaryDirectory(prefix="codex-", dir=self.scratch_root) as directory:
-            scratch = Path(directory)
+        scratch = Path(tempfile.mkdtemp(prefix="codex-", dir=self.scratch_root))
+        preserve = False
+        try:
             schema, output, prompt = (scratch / "schema.json", scratch / "response.json",
                                       scratch / "prompt.txt")
             schema.write_text(json.dumps(response_schema()), encoding="utf-8")
             prompt.write_bytes(request.prompt.encode("utf-8"))
             command = ApprovedCommand("codex", self.executable, self.executable_digest,
                                       codex_arguments(schema, output), True)
-            if os.name == "nt":
-                from .windows_runner import run_trusted_windows
-                runner = run_trusted_windows
-            elif os.name == "posix":
-                runner = run_trusted_posix
-            else:
-                raise ProviderStopped("Provider process containment unavailable")
-            result = runner(command, scratch, scratch, timeout=timeout,
-                            max_bytes=64 * 1024, cancelled=cancelled, input_path=prompt,
-                            launch_env=_environment(self.executable, self.home, scratch))
-            # Codex logs may contain private data. Never print or forward them.
-            if not result.cleanup_confirmed or result.status != "pass" or result.exit_code != 0:
-                raise ProviderStopped("Codex failed, timed out, or cleanup was uncertain; no automatic retry")
+            _checked_run(command, scratch, timeout=timeout, cancelled=cancelled,
+                         env=_environment(self.executable, self.home, scratch), input_path=prompt)
             if cancelled():
                 raise ProviderStopped("Provider cancelled")
             return StructuredJSONCodec().decode(read_regular(output, MAX_BUNDLE_BYTES),
                                                 max_patch_bytes)
+        except ProviderUncertain:
+            preserve = True
+            raise
+        finally:
+            if not preserve:
+                shutil.rmtree(scratch)
 
 
 class AttemptLedger:
@@ -139,6 +202,8 @@ class AttemptLedger:
 
     def claim(self, request):
         with self.store.connection(write=True) as db:
+            if db.execute("SELECT 1 FROM provider_attempts_v1 WHERE status IN ('started','uncertain') LIMIT 1").fetchone():
+                raise ProviderStopped("Unresolved provider process; inspect before starting another call")
             try:
                 db.execute("INSERT INTO provider_attempts_v1 VALUES (?,?,?,?,?)", (
                     request.session_id, request.iteration, request.revision,
@@ -147,24 +212,58 @@ class AttemptLedger:
                 raise ProviderStopped("Automatic attempt already exists; inspect and use manual bridge") from exc
 
     def finish(self, request, status):
-        if status not in {"submitted", "stopped"}:
+        prior = {"ready": "started", "uncertain": "started",
+                 "stopped": None, "submitted": "ready"}.get(status)
+        if status not in {"ready", "uncertain", "stopped", "submitted"}:
             raise ValueError("Invalid attempt outcome")
         with self.store.connection(write=True) as db:
             result = db.execute("""UPDATE provider_attempts_v1 SET status=? WHERE
-                session_id=? AND iteration=? AND revision=? AND prompt_digest=? AND status='started'""",
-                (status, request.session_id, request.iteration, request.revision, request.prompt_digest))
+                session_id=? AND iteration=? AND revision=? AND prompt_digest=?
+                AND (status=? OR (?='stopped' AND status IN ('started','ready')))""",
+                (status, request.session_id, request.iteration, request.revision,
+                 request.prompt_digest, prior, status))
             if result.rowcount != 1:
                 raise ProviderStopped("Provider attempt outcome uncertain")
+
+    def history(self, session_id):
+        with self.store.connection() as db:
+            return [dict(row) for row in db.execute("""SELECT iteration,revision,prompt_digest,status
+                FROM provider_attempts_v1 WHERE session_id=? ORDER BY iteration DESC LIMIT 1000""",
+                (session_id,))]
+
+    def acknowledge(self, session_id, iteration, *, confirmed):
+        if confirmed is not True:
+            raise ValueError("Confirm provider and all descendants stopped locally")
+        with self.store.connection(write=True) as db:
+            result = db.execute("""UPDATE provider_attempts_v1 SET status='stopped'
+                WHERE session_id=? AND iteration=? AND status IN ('started','uncertain')""",
+                (session_id, iteration))
+            if result.rowcount != 1:
+                raise ProviderStopped("No unresolved attempt at this iteration")
+
+
+def assert_provider_idle(store, session_id):
+    """Read-only guard; caller holds session lock. No automatic recovery."""
+    with store.connection() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'").fetchone():
+            return
+        if db.execute("""SELECT 1 FROM provider_attempts_v1
+                WHERE session_id=? AND status IN ('started','uncertain') LIMIT 1""",
+                (session_id,)).fetchone():
+            raise ProviderStopped("Provider process active or uncertain; inspect attempts")
 
 
 def run_batch(engine, session_id: str, transport, *, include: list[str],
               max_calls: int, approved: bool, approval, cancelled=lambda: False,
-              on_iteration=lambda state, report: None):
+              on_iteration=lambda state, report: None, compatibility_confirmed=False):
     """Bounded synchronous automation; no daemon, no hidden retries."""
     if approved is not True or not 1 <= max_calls <= 10:
         raise ValueError("Explicit provider consent and 1–10 calls required")
+    if isinstance(transport, CodexTransport) and compatibility_confirmed is not True:
+        raise ProviderStopped("Confirm installed-version permission tests before live inference")
     profile = engine.store.get_profile(session_id)
     ledger = AttemptLedger(engine.store)
+    preflight_done = False
     # Separate provider lock avoids simultaneous automatic batches in this runtime.
     # Manual controls may still change the session; revision checks reject stale results.
     with session_lock(engine.lock_dir / "codex-provider.guard"):
@@ -193,14 +292,25 @@ def run_batch(engine, session_id: str, transport, *, include: list[str],
                     raise ProviderStopped("Provider wait expired")
                 ledger.claim(request)
             try:
+                if isinstance(transport, CodexTransport) and not preflight_done:
+                    started = time.monotonic()
+                    transport.preflight(timeout=min(remaining, 45), cancelled=cancelled)
+                    remaining -= int(time.monotonic() - started + 1)
+                    if remaining < 1:
+                        raise ProviderStopped("Provider wait expired during preflight")
+                    preflight_done = True
                 result = transport.generate(request, timeout=remaining,
                                             max_patch_bytes=profile.execution.max_patch_bytes,
                                             cancelled=cancelled)
+                ledger.finish(request, "ready")
                 if cancelled():
                     raise ProviderStopped("Cancelled before submission")
                 _assert_binding(result.envelope, engine.store.get(session_id))
                 state, report = engine.submit(session_id, result.envelope, result.patch, approval,
                                               cancelled=cancelled, expected_revision=request.revision)
+            except ProviderUncertain:
+                ledger.finish(request, "uncertain")
+                raise
             except BaseException:
                 ledger.finish(request, "stopped")
                 raise
