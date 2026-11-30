@@ -1,0 +1,7 @@
+# P2-A — workspace boundary
+
+Adds a narrow Git wrapper, portable path checks, case collision detection, managed worktree creation, repository-wide exclusive lock in shared Git metadata, ownership verification, and non-forced removal of clean managed worktrees. The original branch and worktree are never switched, stashed, reset or cleaned. Branches and commits are retained. Dirty or ambiguous managed worktrees are preserved.
+
+This is a library foundation, not a user-executable patch loop. The wrapper assumes a locally trusted Git executable and conventional primary repository; it rejects unknown local config, symlink/submodule baseline entries and alternate object stores. Git repositories and metadata are not a sandbox; hostile local users, concurrent manual Git changes, reparse/metadata races and arbitrary OS effects are not fully isolated. The lock coordinates this tool only, not other Git programs. Do not delete a stale lock without inspecting the worktree and Git refs. A crash during worktree creation may leave a lock and partial branch; P4 must reconcile persisted intent.
+
+P2-B must add strict patch parsing, scope/protected paths, durable artifact receipts, base/digest validation, actual staged diff verification, checkpoint and verified rollback. No patch application or project command execution is exposed in P2-A. Windows behavior and race conditions require real platform tests. Unit/integration tests are provided in tests/test_workspace.py; test execution status is reported separately.
