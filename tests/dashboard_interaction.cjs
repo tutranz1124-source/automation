@@ -22,7 +22,7 @@ function harness(){
   performance:{now:()=>0}};
  const hook=' fillProfile();updateManualFormat();controls();';
  assert.ok(source.includes(hook));
- const instrumented=source.replace(hook, " globalThis.ui={controls,renderState,loadReport,mayLeaveDraft,select,fillProfile,createIssue,chosenSuggestions,renderPatchSummary,renderPatchPage,patchBoundaries,invalidate,set(v){if('state' in v)state=v.state;if('profile' in v)profile=v.profile;if('selected' in v)selected=v.selected;if('connected' in v)connected=v.connected;if('draftEdited' in v)draftEdited=v.draftEdited;if('contextReview' in v)contextReview=v.contextReview;if('reviewed' in v)reviewed=v.reviewed;}};return;");
+ const instrumented=source.replace(hook, " globalThis.ui={controls,renderState,loadReport,mayLeaveDraft,select,fillProfile,createIssue,chosenSuggestions,renderPatchSummary,renderPatchPage,patchBoundaries,invalidate,set(v){if('state' in v)state=v.state;if('profile' in v)profile=v.profile;if('selected' in v)selected=v.selected;if('connected' in v)connected=v.connected;if('draftEdited' in v)draftEdited=v.draftEdited;if('contextReview' in v)contextReview=v.contextReview;if('reviewed' in v)reviewed=v.reviewed;if('batchInfo' in v)batchInfo=v.batchInfo;if('stoppingJob' in v)stoppingJob=v.stoppingJob;}};return;");
  vm.runInNewContext(instrumented,sandbox);
  const id='a'.repeat(32);
  const state={session_id:id,state:'WAITING_FOR_PROVIDER',revision:1,iteration:2,last_accepted_commit:'b'.repeat(40),updated_at:new Date().toISOString(),consecutive_failures:0};
@@ -162,4 +162,30 @@ test('task validation work is not required for hidden creation form',()=>{
  h.ui.controls();
  assert.equal(h.elements.get('start').disabled,true);
  assert.equal(h.elements.get('manual-workflow').hidden,false);
+});
+
+
+test('pending stop request cannot be re-enabled by a control refresh',()=>{
+ const h=harness();
+ const job={job_id:'job-1',session_id:h.id,stop_requested:false,finished_iterations:0,max_calls:3};
+ h.ui.set({batchInfo:{enabled:true,active:job},stoppingJob:'job-1'});
+ h.ui.controls();
+ assert.equal(h.elements.get('global-stop').disabled,true);
+ assert.equal(h.elements.get('batch-stop').disabled,true);
+ assert.equal(h.elements.get('global-stop').textContent,'Requesting stop…');
+ h.ui.set({stoppingJob:null});
+ h.ui.controls();
+ assert.equal(h.elements.get('global-stop').disabled,false);
+ h.ui.set({batchInfo:{enabled:true,active:{...job,stop_requested:true}}});
+ h.ui.controls();
+ assert.equal(h.elements.get('global-stop').disabled,true);
+});
+
+test('disconnected workspace shows reconnect guidance and disables execution',()=>{
+ const h=harness();
+ h.ui.set({connected:false});
+ h.ui.controls();
+ assert.match(h.elements.get('next-action').textContent,/Reconnect/);
+ assert.equal(h.elements.get('generate').disabled,true);
+ assert.equal(h.elements.get('submit').disabled,true);
 });

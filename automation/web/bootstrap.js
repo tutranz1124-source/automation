@@ -10,7 +10,7 @@
   verification:{mode:'blocked',commands:[{name:'test',argv:['python','-m','pytest','-p','no:cacheprovider'],required:true}]},
   security:{require_network_denial:true,redact_secrets:true,protected_paths:['.git','.env','.env.*','*.pem','*.key']},provider:{type:'manual_bridge'}
  };
- let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual";
+ let batchInfo={enabled:false,active:null}, batchReview=null, mode="manual", stoppingJob=null;
  const sessionNames=new Map();
  let recentProfiles=[], contextReview=null, handoffReview=null, ideReview=null;
  const selectedSuggestions=new Set();
@@ -64,8 +64,9 @@
   $('mode-manual').disabled=!ready;
   $('mode-codex').disabled=!connected||busy||!!batchInfo.active||!batchInfo.enabled;
   $('global-stop').hidden=!batchInfo.active;
-  $('global-stop').disabled=!connected||!batchInfo.active||batchInfo.active.stop_requested;
-  setText('global-stop',batchInfo.active?.stop_requested?'Stop requested':'Stop active batch');
+  const stopPending=!!batchInfo.active&&stoppingJob===batchInfo.active.job_id;
+  $('global-stop').disabled=!connected||!batchInfo.active||batchInfo.active.stop_requested||stopPending;
+  setText('global-stop',stopPending?'Requesting stop…':batchInfo.active?.stop_requested?'Stop requested':'Stop active batch');
   $('suggest-context').disabled=!ready||!waiting||!profile||waitExpired();
   updateSuggestionControls($('suggest-context').disabled);
   $('generate').disabled=!ready||!waiting||!profile||waitExpired()||mode!=='manual';
@@ -96,7 +97,8 @@
   const enabled=ready&&waiting&&!!profile&&!waitExpired()&&batchInfo.enabled&&mode==='codex';
   $('batch-preview').disabled=!enabled;
   $('batch-run').disabled=!enabled||!batchReview||!$('batch-provider-approval').checked||!$('batch-trusted-approval').checked;
-  $('batch-stop').disabled=!connected||!batchInfo.active||batchInfo.active.session_id!==selected||batchInfo.active.stop_requested;
+  $('batch-stop').disabled=!connected||!batchInfo.active||batchInfo.active.session_id!==selected||batchInfo.active.stop_requested||stopPending;
+  setText('batch-stop',stopPending?'Requesting stop…':batchInfo.active?.stop_requested?'Stop requested':'Stop batch');
   for(const id of ['batch-calls','batch-note','batch-provider-approval','batch-trusted-approval'])$(id).disabled=!enabled;
   const job=batchInfo.active;
   $('batch-status').textContent=job?(job.session_id===selected?(job.stop_requested?'Stop requested':'Running')+' · '+job.finished_iterations+'/'+job.max_calls:'Another session is running'):batchInfo.enabled?'Available · experimental':'Disabled at server launch';
@@ -114,6 +116,8 @@
   $('copy-feedback').disabled=!ready||feedbackLoadedIteration===null||feedbackLoadedIteration!==Number($('feedback-iteration').value);
  }
  function nextAction(waiting,paused,currentBatch){
+  if(authExpired)return 'Reopen the private launch URL';
+  if(!connected)return 'Reconnect or refresh the local server';
   if(!state||!profile)return 'Load session details';
   if(currentBatch)return 'Automation running — monitor or stop the batch';
   if(state.state==='RECOVERY_REQUIRED')return 'Inspect recovery details';
@@ -296,11 +300,16 @@
  function renderList(rows){
   lastRows=rows;const parent=$('sessions'),query=$('session-search').value.trim().toLowerCase();
   const visible=rows.filter(row=>[sessionNames.get(row.session_id)||'',row.session_id,row.state].some(v=>v.toLowerCase().includes(query)));
-  const key=JSON.stringify([selected,busy,query,visible.map(r=>[r.session_id,r.state,r.iteration,sessionNames.get(r.session_id)])]);
-  if(key===listKey)return;listKey=key;parent.replaceChildren();
-  for(const row of visible){if(!idOk(row.session_id))continue;const button=document.createElement('button');button.type='button';button.classList.toggle('selected',row.session_id===selected);button.setAttribute('aria-current',row.session_id===selected?'true':'false');button.disabled=busy;
+  const key=JSON.stringify([selected,busy,connected,authExpired,query,visible.map(r=>[r.session_id,r.state,r.iteration,sessionNames.get(r.session_id)])]);
+  if(key===listKey)return;listKey=key;
+  const focused=document.activeElement?.dataset?.sessionId,scroll=parent.scrollTop;
+  let restore=null;parent.replaceChildren();
+  for(const row of visible){if(!idOk(row.session_id))continue;const button=document.createElement('button');button.type='button';button.dataset.sessionId=row.session_id;button.classList.toggle('selected',row.session_id===selected);button.setAttribute('aria-current',row.session_id===selected?'true':'false');button.disabled=busy||!connected||authExpired;
+   if(row.session_id===focused&&!button.disabled)restore=button;
    button.textContent=sessionNames.get(row.session_id)||'Session '+row.session_id.slice(0,8);const small=document.createElement('small');small.textContent=row.session_id.slice(0,8)+' · '+row.state.replaceAll('_',' ')+' · '+row.iteration;button.append(small);button.onclick=()=>select(row.session_id);parent.append(button);}
   if(!visible.length){const p=document.createElement('p');p.className='muted';p.textContent=rows.length?'No matching sessions.':'No sessions yet.';parent.append(p);}
+  if(restore)restore.focus({preventScroll:true});
+  parent.scrollTop=scroll;
  }
  function waitRemaining(){
   if(state?.state!=='WAITING_FOR_PROVIDER'||!profile)return null;
@@ -358,7 +367,7 @@
   try{const [rows,info]=await Promise.all([api('/sessions'),api('/automation')]);if(authExpired)return;batchInfo=info;connected=true;$('connection').textContent='Local · connected';renderList(rows);
    if(initialSelection){initialSelection=false;if(g===generation&&!selected&&$('create').hidden){const candidate=rows.find(row=>row.session_id===info.active?.session_id)||rows.find(row=>!terminal.has(row.state))||rows[0];if(candidate&&idOk(candidate.session_id))await select(candidate.session_id);}}
    if(selected&&g===generation){const id=selected;const value=rows.find(row=>row.session_id===id)||await api('/sessions/'+id);if(g===generation&&selected===id&&(!state||value.revision>state.revision))renderState(value);}
-  }catch(e){$('connection').textContent=authExpired?'Token expired; reopen launch URL':'Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;controls();}
+  }catch(e){$('connection').textContent=authExpired?'Token expired; reopen launch URL':'Connection unavailable';connected=false;message(e.message);}finally{refreshing=false;renderList(lastRows);controls();}
  }
  async function action(fn){
   if(busy||!connected||batchInfo.active)return;busy=true;controls();renderList(lastRows);message('Working locally…');
@@ -444,8 +453,13 @@
  $('copy-feedback').onclick=()=>{if(!$('copy-feedback').disabled)copy($('feedback-output').textContent).catch(e=>message(e.message));};
  $('all-commands').ontoggle=()=>{if(!$('create').hidden)updateScopeSummary();};
  $('scope-settings').ontoggle=()=>{if(!$('create').hidden)updateScopeSummary();};
- $('patch-prev').onclick=()=>{if(patchView&&!$('patch-prev').disabled)renderPatchPage(patchView.index-1);};
- $('patch-next').onclick=()=>{if(patchView&&!$('patch-next').disabled)renderPatchPage(patchView.index+1);};
+ function turnPatchPage(delta){
+  const id=delta<0?'patch-prev':'patch-next';if(!patchView||$(id).disabled)return;
+  renderPatchPage(patchView.index+delta);
+  if($(id).disabled)$('patch-preview').focus({preventScroll:true});
+ }
+ $('patch-prev').onclick=()=>turnPatchPage(-1);
+ $('patch-next').onclick=()=>turnPatchPage(1);
  $('manual-format').onchange=updateManualFormat;$('clear-response').onclick=clearResponse;
  $('envelope').onchange=invalidate;$('patch').onchange=invalidate;
  $('preview-patch').onclick=()=>action(async()=>{
@@ -555,11 +569,14 @@
  });
  async function stopActive(){
   const job=batchInfo.active;
-  if(!job||job.stop_requested)return;
-  $('batch-stop').disabled=true;$('global-stop').disabled=true;
-  try{await api('/sessions/'+job.session_id+'/automation/stop',{job_id:job.job_id});message('Stop requested. Current safe operation may finish.');}
-  catch(e){message(e.message);}
-  finally{await refresh();}
+  if(!connected||authExpired||!job||job.stop_requested||stoppingJob===job.job_id)return;
+  stoppingJob=job.job_id;controls();
+  try{
+   await api('/sessions/'+job.session_id+'/automation/stop',{job_id:job.job_id});
+   if(batchInfo.active?.job_id===job.job_id)batchInfo.active={...batchInfo.active,stop_requested:true};
+   message('Stop requested. Current safe operation may finish.');
+  }catch(e){message(e.message);}
+  finally{try{await refresh();}finally{if(stoppingJob===job.job_id)stoppingJob=null;controls();}}
  }
  $('batch-stop').onclick=stopActive;$('global-stop').onclick=stopActive;
  $('provider-attempts').onclick=()=>action(async()=>{$('attempt-output').textContent=pretty(await api('/sessions/'+selected+'/provider-attempts'));});
