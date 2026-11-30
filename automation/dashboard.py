@@ -29,6 +29,7 @@ from .providers import StructuredJSONCodec, MAX_BUNDLE_BYTES, _assert_binding
 from .patches import parse_patch, validate_scope
 from .batch_control import BatchController
 from .diagnostics import diagnose_error
+from .context_suggestions import suggest_context
 
 LOG = logging.getLogger(__name__)
 MAX_JSON_BYTES = 24 * 1024 * 1024
@@ -279,6 +280,11 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
             raise HTTPException(422, "Task is required")
         state = await _call(engine.start, body.profile, confirmed=True, task_text=body.task)
         return _dump(state)
+
+    @app.post("/api/sessions/{session_id}/context/suggest", dependencies=auth)
+    async def context_suggestions(session_id: str, request: Request):
+        await _body(request, Contract, 1024)
+        return await _call(suggest_context, engine, _session(session_id))
 
     @app.post("/api/sessions/{session_id}/prompt", dependencies=auth)
     async def prompt(session_id: str, request: Request):

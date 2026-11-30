@@ -107,3 +107,42 @@ def test_prompt_snapshot_matches_embedded_binding(controller):
     assert context["session_id"] == snapshot.session_id
     assert context["iteration"] == snapshot.iteration + 1
     assert context["base_commit"] == snapshot.last_accepted_commit
+
+
+def test_context_suggestions_match_checkpoint(controller):
+    from automation.context_suggestions import suggest_context
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Fix src/a.txt")
+    result = suggest_context(engine, state.session_id)
+    assert result["revision"] == state.revision
+    assert result["base_commit"] == state.last_accepted_commit
+    assert result["profile_digest"] == state.profile_digest
+    assert [f["path"] for f in result["files"]] == ["src/a.txt"]
+    assert "original" not in json.dumps(result)
+    assert engine.store.get(state.session_id) == state
+    engine.pause(state.session_id)
+    with pytest.raises(ValueError):
+        suggest_context(engine, state.session_id)
+
+
+def test_context_ranking_scope_budget_and_order():
+    from automation.context_suggestions import rank_tree
+    def entry(path, size, mode="100644"):
+        return f"{mode} blob {'a'*40} {size}\t{path}\0".encode()
+    raw = b"".join([
+        entry("src/importParser.py", 40000),
+        entry("src/import_validation.py", 30000),
+        entry("src/helper.py", 100),
+        entry("src/.env", 10),
+        entry("src/import_secret.py", 10),
+        entry("outside/import.py", 1),
+        entry("src/import_link.py", 1, mode="120000"),
+        entry("src/import_large.py", 70000),
+    ])
+    rows, total = rank_tree(raw, "import parser", ["src/helper.py"], ["src/"], ["*secret*"])
+    assert [r["path"] for r in rows] == ["src/importParser.py", "src/helper.py"]
+    assert total == 40100
+    assert rows[1]["reasons"] == ["Changed in previous iteration"]
+    assert rank_tree(raw, "unrelated task", [], ["src/"], ["*secret*"]) == ([], 0)
+    with pytest.raises(ValueError):
+        rank_tree(raw[:-1], "import", [], ["src/"], [])

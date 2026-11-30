@@ -27,6 +27,10 @@ Run `start.bat` (or `start.bat serve`) after installing updated dependencies, th
 
 In New task, select Recent projects and Use settings. This lists the latest profile per exact stored repository root from the last 100 sessions (up to 20 projects). Loading settings preserves your new task text, resets execution to blocked and requires fresh review/approval. No separate mutable catalog, historical session mutation or automatic execution is introduced.
 
+### Suggest source context
+
+Use Suggest files in a waiting session to rank committed file metadata by task words and previous changed paths. Suggestions are limited to 16 files and 64 KiB of source bytes and respect allowed/protected paths. Use suggested files explicitly to replace the source selection, then generate and review the prompt. This is a filename heuristic, not semantic analysis; binary/text validity is checked at prompt generation. No provider call is made.
+
 ## Experimental manual workflow
 
 Start with a disposable clean Git repository. Copy config/example.yaml to a private profile outside the tool repo. Set its real project root, explicit allowed paths and trusted local verification commands. The example remains blocked. Only for code you trust and after reviewing commands, set verification.mode to trusted_project and security.require_network_denial to false. This is not a sandbox. On Windows use a native executable (e.g. python.exe or node.exe), not .cmd/.bat. Avoid commands that write to the worktree. Save the task in a private UTF-8 text file.

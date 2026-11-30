@@ -330,3 +330,15 @@ def test_recent_project_profiles_require_auth_and_return_only_settings():
         assert c.get("/api/profiles/recent", headers=AUTH).json() == [row]
         assert c.get("/api/profiles/recent/"+session, headers=AUTH).json() == settings
         assert c.get("/api/profiles/recent/not-a-session", headers=AUTH).status_code == 404
+
+
+def test_context_suggestion_endpoint_auth_and_origin(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "suggest_context", lambda engine, session: {"files":[]})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/context/suggest"
+        assert c.post(url, headers=WRITE, json={}).json() == {"files":[]}
+        assert c.post(url, headers=AUTH, json={}).status_code == 403
+        assert c.post(url, headers={"Origin":ORIGIN}, json={}).status_code == 401
+        assert c.post(url, headers=WRITE, json={"unexpected":True}).status_code == 422
