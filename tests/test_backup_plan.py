@@ -86,6 +86,32 @@ def test_paused_checkpoint_and_dirty_workspace(tmp_path):
     assert not inspect_backup(runtime.root, confirmed=True)["plan_ready"]
     assert (workspace / "src" / "a.txt").read_bytes() == b"uncommitted\n"
 
+    from automation.maintenance import inspect_maintenance
+    assert not inspect_maintenance(runtime.root, confirmed=True)["plan_ready"]
+    (workspace / "src" / "a.txt").write_bytes(b"original\n")
+    paused = inspect_maintenance(runtime.root, confirmed=True)
+    assert paused["plan_ready"], paused["blockers"]
+    assert paused["sessions"][0]["action"] == "retain_workspace"
+    assert paused["release_candidate_count"] == 0
+    state = engine.cancel_waiting(state.session_id)
+    before_cancelled = runtime.database.read_bytes()
+    terminal = inspect_maintenance(runtime.root, confirmed=True)
+    assert terminal["plan_ready"], terminal["blockers"]
+    assert terminal["release_candidate_count"] == 1
+    assert terminal["sessions"][0]["action"] == "review_release"
+    assert terminal["sessions"][0]["revision"] == state.revision
+    assert terminal["candidate_measurements_complete"]
+    assert terminal["measured_candidate_bytes"] >= len(b"original\n")
+    assert runtime.database.read_bytes() == before_cancelled
+    assert workspace.exists()
+    assert not terminal["cleanup_performed"]
+    engine.release(state.session_id, confirmed=True)
+    released = inspect_maintenance(runtime.root, confirmed=True)
+    assert released["plan_ready"], released["blockers"]
+    assert released["sessions"][0]["action"] == "already_released"
+    assert released["release_candidate_count"] == 0
+    assert git.head(origin) == baseline
+
 
 def test_backup_requires_confirmation_and_new_separate_destination(tmp_path):
     from automation.backup_package import create_checkpoint_backup
@@ -120,3 +146,18 @@ def test_backup_verifier_rejects_tampering_and_unexpected_files(tmp_path):
     destination = tmp_path / "recovery"
     assert not recover_backup(source, destination, root, confirmed=True)["recovery_created"]
     assert not destination.exists()
+
+
+def test_maintenance_requires_confirmation_and_preserves_empty_runtime(tmp_path):
+    from automation.maintenance import inspect_maintenance
+    root = Runtime.initialize(tmp_path / "runtime").root
+    StateStore(root / "state.sqlite3").initialize()
+    before = (root / "state.sqlite3").read_bytes()
+    assert not inspect_maintenance(root)["plan_ready"]
+    report = inspect_maintenance(root, confirmed=True)
+    assert report["plan_ready"]
+    assert report["release_candidate_count"] == 0
+    assert report["sessions"] == []
+    assert report["candidate_measurements_complete"]
+    assert not report["backup_verified"]
+    assert (root / "state.sqlite3").read_bytes() == before

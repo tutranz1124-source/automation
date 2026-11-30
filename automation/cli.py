@@ -33,6 +33,9 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
     sub.add_parser("storage", help="Inspect existing runtime sizes without modifying files")
+    maintenance = sub.add_parser("maintenance-plan", help="Review offline storage and worktree release candidates")
+    maintenance.add_argument("--confirm-stopped", action="store_true",
+                             help="Confirm all runtime and target repository writers are stopped")
     backup = sub.add_parser("backup-plan", help="Inspect offline backup scope and accepted checkpoints")
     backup.add_argument("--confirm-stopped", action="store_true",
                         help="Confirm all runtime and target repository writers are stopped")
@@ -160,6 +163,11 @@ def main(argv=None) -> int:
                                               confirmed=args.confirm_stopped)
             _json(result)
             return 0 if result["backup_created"] else 1
+        if args.command == "maintenance-plan":
+            from .maintenance import inspect_maintenance
+            result = inspect_maintenance(args.runtime or default_runtime(), confirmed=args.confirm_stopped)
+            _json(result)
+            return 0 if result["plan_ready"] else 1
         if args.command == "backup-plan":
             from .backup_plan import inspect_backup
             result = inspect_backup(args.runtime or default_runtime(), confirmed=args.confirm_stopped)
