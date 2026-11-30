@@ -35,3 +35,78 @@ jobs:
       - name: Offline acceptance through launcher
         shell: cmd
         run: call "workbench checkout\start.bat" demo
+      - name: Preserve the installed environment
+        shell: cmd
+        run: call "workbench checkout\start.bat" preserve-env --confirm-stopped
+      - name: Confirm old environment is retained
+        shell: pwsh
+        run: |
+          $root = Join-Path $PWD 'workbench checkout'
+          if (Test-Path (Join-Path $root '.venv')) { throw 'Active environment still exists' }
+          $saved = @(Get-ChildItem -LiteralPath $root -Directory -Force -Filter '.venv-recovery-*')
+          if ($saved.Count -ne 1 -or -not (Test-Path (Join-Path $saved[0].FullName 'pyvenv.cfg'))) {
+            throw 'Preserved environment missing'
+          }
+      - name: Reinstall explicitly after preservation
+        shell: cmd
+        run: call "workbench checkout\start.bat" install
+      - name: Repaired environment probe
+        shell: cmd
+        run: call "workbench checkout\start.bat" doctor --probe-runner
+
+  source-snapshot:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build tracked-source archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'source-package'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $sha = (git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') { throw 'Invalid source commit' }
+          $zip = Join-Path $out 'workbench-source.zip'
+          git archive --format=zip --prefix=workbench/ "--output=$zip" $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Archive failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          [ordered]@{
+            source_commit = $sha
+            archive = 'workbench-source.zip'
+            sha256 = $hash
+            kind = 'experimental-source-snapshot'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'manifest.json')
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'extracted source')
+      - name: Install and probe extracted source
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'extracted source\workbench'
+          foreach ($name in @('start.bat', 'pyproject.toml', 'requirements-constraints.txt', 'automation\web\bootstrap.js')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) { throw "Missing $name" }
+          }
+          foreach ($name in @('.git', '.venv', 'runtime', 'worktrees', 'profiles', 'inbox', 'logs', 'artifacts', '.env')) {
+            if (Test-Path -LiteralPath (Join-Path $root $name)) { throw "Unexpected packaged path: $name" }
+          }
+          & (Join-Path $root 'start.bat') install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $root 'start.bat') version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $root 'start.bat') doctor --probe-runner
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $root 'start.bat') demo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain checked source snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-source-snapshot
+          path: |
+            ${{ runner.temp }}/source-package/workbench-source.zip
+            ${{ runner.temp }}/source-package/manifest.json
+          if-no-files-found: error
+          retention-days: 14

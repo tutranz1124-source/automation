@@ -52,6 +52,23 @@ The preserve command uses the system Python launcher rather than the damaged env
 
 `requirements-constraints.txt` records the package versions observed in the successful Windows/Ubuntu regression, Chromium and launcher jobs. Explicit `start.bat install` and all three CI paths use these constraints; ordinary startup never invokes pip. Optional browser packages are constrained but not installed by the launcher. Existing environments may be brought back to the tested versions by an explicit install; finish active work first. Package metadata in `pyproject.toml` retains its supported ranges. This is a version baseline, not a hash-locked or offline wheel supply chain; Python 3.11 and 3.13 on Windows and Ubuntu are the tested matrix, not every Python version or platform. Build tools and any additional platform-specific dependencies are not fully locked. Keep this file under review for dependency security and refresh it deliberately with all CI gates, rather than indefinitely freezing versions or automatically upgrading them.
 
+### Source distribution and command reference
+
+A Git checkout is the recommended installation because it preserves the exact commit identity and permits fast-forward updates. The Windows launcher workflow also builds a tracked-source ZIP with a JSON manifest (actual archived commit and SHA-256), extracts it into a new directory, and exercises installation, version reporting, the runner and offline demo before retaining the CI artifact. The archive contains source, not an installed environment, runtime backup or signed release. It does not include Git history; use a new verified snapshot or a normal Git clone for future updates. The archive's manifest is an integrity reference, not an independent signature. Do not run `git pull` or the Git-based release gate in an extracted source archive.
+
+| Task | Command |
+| --- | --- |
+| Install or explicitly refresh dependencies | `start.bat install` |
+| Start the local dashboard | `start.bat` |
+| Identify installation | `start.bat version` |
+| Inspect stopped runtime | `start.bat update-check --confirm-stopped` |
+| Check disposable runner | `start.bat doctor --probe-runner` |
+| Preserve a damaged environment | `start.bat preserve-env --confirm-stopped` |
+| Run offline workflow fixture | `start.bat demo` |
+| Run source-checkout release checks | `start.bat check` |
+
+No installer, application update daemon, public release tag or automatic runtime migration approval is added. Source snapshots are temporary CI artifacts, not a stable release declaration.
+
 ## Local dashboard
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
