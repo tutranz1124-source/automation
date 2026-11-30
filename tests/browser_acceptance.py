@@ -1,5 +1,6 @@
 """Opt-in real Chromium acceptance on a disposable Git repository."""
 import json
+import os
 from pathlib import Path
 import socket
 import tempfile
@@ -87,7 +88,15 @@ def exercise(url, engine, origin, root, baseline):
             assert payload["session_id"] == session
             ui("copy-prompt").click()
             expect(ui("message")).to_have_text("Copied locally. Review before sharing.")
-            assert page.evaluate("navigator.clipboard.readText()") == prompt
+            copied = page.evaluate("navigator.clipboard.readText()")
+            # Windows native clipboard may convert LF separators to CRLF.
+            # Preserve strict content equality, including JSON-escaped source text.
+            comparable = copied.replace("\r\n", "\n") if os.name == "nt" else copied
+            assert comparable == prompt, (
+                f"Clipboard content mismatch: expected={len(prompt)}, "
+                f"copied={len(copied)}, normalized={len(comparable)}, "
+                f"CRLF={copied.count(chr(13) + chr(10))}"
+            )
 
             envelope = dict(payload["response_template"]["envelope"])
             envelope.update(decision="DONE", summary="Browser fixture update",
