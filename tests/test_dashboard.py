@@ -137,3 +137,32 @@ def test_duplicate_json_keys_rejected_at_http_boundary(client):
     headers = {**WRITE, "Content-Type": "application/json"}
     assert client.post(url, headers=headers, content=b'{"confirm":false,"confirm":true}').status_code == 422
     assert client.post(url, headers=WRITE, json={"confirm": False}).status_code == 409
+
+
+def test_simplified_workflow_markup(client):
+    from html.parser import HTMLParser
+
+    class Elements(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.ids = {}
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if "id" in attrs:
+                assert attrs["id"] not in self.ids
+                self.ids[attrs["id"]] = (tag, attrs)
+
+    parser = Elements()
+    parser.feed(client.get("/").text)
+    ids = parser.ids
+    assert ids["mode-manual"][1]["aria-pressed"] == "true"
+    assert "disabled" in ids["mode-codex"][1]
+    assert "hidden" in ids["codex-workflow"][1]
+    assert "hidden" in ids["global-stop"][1]
+    assert ids["activity-details"][0] == "details"
+    assert ids["attempt-details"][0] == "details"
+    assert "reuse-profile" in ids
+    for approval in ("start-approval", "submit-approval",
+                     "batch-provider-approval", "batch-trusted-approval"):
+        assert "checked" not in ids[approval][1]

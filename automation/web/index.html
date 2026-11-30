@@ -2,20 +2,19 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Automation Workbench</title><link rel="stylesheet" href="/workbench.css"><script src="/bootstrap.js" defer></script></head>
 <body>
-<header class="top"><div><strong>Automation Workbench</strong><span class="sub">Local AI workflow</span></div><span id="connection" role="status">Connecting…</span></header>
+<header class="top"><div><strong>Automation Workbench</strong><span class="sub">Local AI workflow</span></div><div class="header-status"><span id="connection" role="status">Connecting…</span><button id="global-stop" hidden>Stop active batch</button></div></header>
 <main id="app">
 <aside class="sidebar"><div class="heading"><h2>Sessions</h2><button id="refresh" class="quiet">Refresh</button></div>
-<button id="new-session" class="primary">+ New task</button><div id="sessions" class="session-list"></div></aside>
+<button id="new-session" class="primary">+ New task</button><label class="filter-label">Find sessions<input id="session-search" type="search" placeholder="Project, ID or state"></label><div id="sessions" class="session-list"></div></aside>
 <section class="workspace">
 <div id="message" role="status" aria-live="polite"></div>
 <section id="create" class="panel" hidden>
-<h1>Start a task</h1><p class="muted">Use a disposable, clean Git repository for initial testing.</p>
+<h1>Start a task</h1><p id="create-hint" class="muted">Use a disposable, clean Git repository for initial testing.</p><label>Task<textarea id="task" rows="4" maxlength="16000" placeholder="Describe the change and acceptance criteria"></textarea></label>
 <div class="fields"><label>Project name<input id="project-name" maxlength="100" placeholder="My project"></label><label>Local repository path<input id="project-root" placeholder="C:/Projects/example"></label></div>
-<label>Task<textarea id="task" rows="4" maxlength="16000" placeholder="Describe the change and acceptance criteria"></textarea></label>
-<label>Allowed file paths (one per line)<textarea id="scope" rows="3">src/
+<details id="scope-settings" open><summary>Scope and verification</summary><label>Allowed file paths (one per line)<textarea id="scope" rows="3">src/
 tests/</textarea></label>
 <label>Verification command (JSON argv, no shell)<input id="argv" value='["python","-m","pytest","-p","no:cacheprovider"]'></label>
-<details><summary>Advanced profile settings</summary><p class="muted">Edit the complete profile. Use Apply profile to update the visible fields, then review before starting.</p>
+</details><details id="advanced-profile"><summary>Advanced profile settings</summary><p class="muted">Edit the complete profile. Use Apply profile to update the visible fields, then review before starting.</p>
 <textarea id="profile-json" rows="13" spellcheck="false"></textarea><div class="actions"><button id="apply-profile">Apply profile</button><button id="sync-profile">Update JSON from fields</button><label class="file-label">Import JSON profile<input id="profile-file" type="file" accept=".json,application/json"></label></div></details>
 <label>Execution policy<select id="policy"><option value="blocked">Blocked (default)</option><option value="trusted_project">Trusted project (no sandbox)</option><option value="isolated">Isolated (unavailable)</option></select></label><div class="notice">Trusted-project mode runs approved commands with your OS permissions. No filesystem or network sandbox is available. The project and generated code must be trusted.</div>
 <label class="check"><input id="start-approval" type="checkbox">I reviewed the profile and authorize trusted-project execution.</label>
@@ -27,15 +26,16 @@ tests/</textarea></label>
 <p id="session-task" class="task"></p>
 <div class="metrics"><div><span>Iteration</span><strong id="iteration">—</strong></div><div><span>Consecutive failures</span><strong id="failures">—</strong></div><div><span>Accepted checkpoint</span><strong id="checkpoint">—</strong></div></div>
 <progress id="progress" value="0" max="1"></progress><p id="state-help" class="muted"></p>
-<div class="actions"><button data-control="pause">Pause</button><button data-control="resume">Resume / inspect recovery</button><button data-control="cancel">Cancel session</button><button data-control="release">Release worktree</button></div>
+<div class="actions"><button data-control="pause">Pause</button><button data-control="resume">Resume / inspect recovery</button><button id="reuse-profile">New task from this profile</button></div><details id="maintenance"><summary>Session maintenance</summary><div class="actions"><button data-control="cancel">Cancel session</button><button data-control="release">Release worktree</button></div></details>
 <details><summary>Review frozen profile</summary><pre id="frozen-profile"></pre></details></div>
-<div class="workflow">
-<section class="panel"><span class="eyebrow">STEP 1</span><h2>Prepare prompt</h2><label>Include source files (optional, one per line)<textarea id="include" rows="3" placeholder="src/example.py"></textarea></label><button id="generate" class="primary">Generate preview</button><textarea id="prompt-output" rows="8" readonly aria-label="Prompt preview" placeholder="Review the generated prompt before sharing."></textarea><button id="copy-prompt">Copy prompt</button></section>
+<section class="panel"><h2>Workflow</h2><div class="mode-choice" role="group" aria-label="Workflow mode"><button id="mode-manual" aria-pressed="true">Manual bridge</button><button id="mode-codex" aria-pressed="false" disabled>Codex automation</button></div><p id="mode-hint" class="muted">Prepare a prompt and import a reviewed response manually.</p><label>Source context (optional, one file path per line)<textarea id="include" rows="3" placeholder="src/example.py"></textarea></label></section>
+<div id="manual-workflow" class="workflow">
+<section class="panel"><span class="eyebrow">STEP 1</span><h2>Prepare prompt</h2><button id="generate" class="primary">Generate preview</button><textarea id="prompt-output" rows="8" readonly aria-label="Prompt preview" placeholder="Review the generated prompt before sharing."></textarea><button id="copy-prompt">Copy prompt</button></section>
 <section class="panel"><span class="eyebrow">STEP 2</span><h2>Import response</h2><label>Response JSON<input id="envelope" type="file" accept=".json,application/json"></label><label>Patch (omit for no-patch DONE)<input id="patch" type="file" accept=".patch,.diff,text/plain"></label><button id="preview-patch">Review response</button><pre id="patch-preview" class="preview">No response reviewed.</pre><label class="check"><input id="submit-approval" type="checkbox">I reviewed the response and authorize the frozen verification commands.</label><button id="submit" class="primary">Apply & verify</button></section>
-<section class="panel"><span class="eyebrow">STEP 3</span><h2>Feedback</h2><p class="muted">Metadata only. Raw logs are never shared automatically.</p><label>Iteration<input id="feedback-iteration" type="number" min="1" step="1"></label><div class="actions"><button id="load-feedback">View report</button><button id="copy-feedback">Copy feedback</button></div><pre id="feedback-output" class="preview">No report selected.</pre></section>
 </div>
-<section class="panel"><div class="heading"><h2>Codex automation (experimental)</h2><span id="batch-status" role="status">Checking availability…</span></div>
-<p class="muted">Uses the source paths selected in Step 1. Review the first prompt and authorize future revisions of those same files. Codex usage limits apply.</p>
+<section id="feedback-panel" class="panel"><h2>Latest feedback</h2><p class="muted">Metadata only. Raw logs are never shared automatically.</p><label>Iteration<input id="feedback-iteration" type="number" min="1" step="1"></label><div class="actions"><button id="load-feedback">View report</button><button id="copy-feedback">Copy feedback</button></div><pre id="feedback-output" class="preview">No report selected.</pre></section>
+<section id="codex-workflow" class="panel" hidden><div class="heading"><h2>Codex automation (experimental)</h2><span id="batch-status" role="status">Checking availability…</span></div>
+<p class="muted">Uses the source paths selected above. Review the first prompt and authorize future revisions of those same files. Codex usage limits apply.</p>
 <label>Maximum calls in this batch<input id="batch-calls" type="number" min="1" max="10" step="1" value="1"></label>
 <label>Reviewed diagnostic note (optional, first call only)<textarea id="batch-note" maxlength="2000" rows="3" placeholder="Paste only a short, non-confidential description of the failure."></textarea></label>
 <button id="batch-preview">Review exact first prompt</button><textarea id="batch-prompt" rows="8" readonly aria-label="Codex prompt preview"></textarea>
@@ -43,9 +43,9 @@ tests/</textarea></label>
 <label class="check"><input id="batch-trusted-approval" type="checkbox">I authorize executing generated code and the frozen verification commands with my OS permissions.</label>
 <div class="actions"><button id="batch-run" class="primary">Start automation</button><button id="batch-stop">Stop batch</button></div>
 <p class="muted">Stop requests are cooperative. A Git operation already in progress may finish. Closing this page does not stop a batch.</p></section>
-<section class="panel"><div class="heading"><h2>Provider attempts</h2><button id="provider-attempts">View attempts</button></div><p class="muted">Live automation is disabled unless the server was explicitly configured for a locally tested Codex installation. Interrupted calls require local inspection.</p><pre id="attempt-output" class="preview">No attempts loaded.</pre></section>
-<section class="panel"><div class="heading"><h2>Activity</h2><button id="inspect">Inspect session</button></div><p id="inspect-note" class="muted"></p><div id="events"></div></section>
+<details class="panel" id="attempt-details"><summary>Provider attempts</summary><div class="heading"><button id="provider-attempts">View attempts</button></div><p class="muted">Live automation is disabled unless the server was explicitly configured for a locally tested Codex installation. Interrupted calls require local inspection.</p><pre id="attempt-output" class="preview">No attempts loaded.</pre></details>
+<details class="panel" id="activity-details"><summary>Activity and recovery details</summary><div class="heading"><button id="inspect">Inspect session</button></div><p id="inspect-note" class="muted"></p><div id="events"></div></details>
 </section>
 </section>
-</main><footer>Manual bridge · No automatic upload or merge · Experimental</footer>
+</main><footer>Local workflow · No automatic Git push or merge · Experimental</footer>
 </body></html>
