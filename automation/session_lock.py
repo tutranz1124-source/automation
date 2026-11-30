@@ -14,6 +14,10 @@ class SessionBusy(RuntimeError):
 
 @contextmanager
 def session_lock(path: Path):
+    path = path.absolute()
+    reject_redirect(path.parent)
+    if not path.parent.is_dir() or path.parent.resolve(strict=True) != path.parent:
+        raise ValueError("Session lock directory is redirected or missing")
     reject_redirect(path)
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)

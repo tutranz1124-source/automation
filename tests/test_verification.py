@@ -180,3 +180,37 @@ def test_approval_rejects_changed_bare_name_resolution(context, tmp_path, monkey
     scratch.mkdir()
     with pytest.raises(ExecutionBlocked, match="Approved command changed"):
         VerificationEngine(patch, scratch)._check_approval(profile, state, approval, workspace)
+
+
+def test_replaced_scratch_directory_is_preserved(context, tmp_path):
+    from automation.patch_engine import RecoveryRequired
+    _, _, _, _, _, patch = context
+    root = tmp_path / "scratch"
+    root.mkdir()
+    verifier = VerificationEngine(patch, root)
+    scratch = root / "verify-fixture"
+    scratch.mkdir()
+    root_id = verifier._directory_identity(root)
+    scratch_id = verifier._directory_identity(scratch)
+    scratch.rename(root / "original")
+    scratch.mkdir()
+    (scratch / "keep.txt").write_text("preserve")
+    with pytest.raises(RecoveryRequired, match="identity changed"):
+        verifier._remove_scratch(scratch, root_id, scratch_id)
+    assert (scratch / "keep.txt").read_text() == "preserve"
+    assert (root / "original").is_dir()
+
+
+def test_redirected_session_lock_parent(tmp_path):
+    from automation.session_lock import session_lock
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "redirected"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    with pytest.raises(ValueError):
+        with session_lock(link / "session.guard"):
+            pytest.fail("Redirected lock acquired")
+    assert not (target / "session.guard").exists()

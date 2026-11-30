@@ -280,12 +280,29 @@ class VerificationEngine:
                 or not approved.executable.is_absolute()
                 or approved.executable != resolve_native_executable(configured.argv[0])):
             raise ExecutionBlocked("Approved command changed")
-        _check_executable_location(approved.executable, (
-            workspace.origin, workspace.path, self.patch_engine.manager.worktrees,
-            self.scratch_root,
-        ))
+        manager = self.patch_engine.manager
+        forbidden = (workspace.origin, workspace.path, manager.worktrees, self.scratch_root)
+        if manager.runtime_root is not None:
+            forbidden += (manager.runtime_root,)
+        _check_executable_location(approved.executable, forbidden)
         if _hash_file(approved.executable) != approved.executable_digest:
             raise ExecutionBlocked("Approved executable changed")
+
+    @staticmethod
+    def _directory_identity(path):
+        reject_redirect(path)
+        if not path.is_dir() or path.resolve(strict=True) != path:
+            raise RecoveryRequired("Verification scratch is redirected or missing")
+        info = path.stat()
+        return info.st_dev, info.st_ino
+
+    def _remove_scratch(self, scratch, root_identity, scratch_identity):
+        # A trusted command may accidentally rename or redirect scratch.
+        # Never remove an unexpected replacement directory.
+        if (self._directory_identity(self.scratch_root) != root_identity
+                or self._directory_identity(scratch) != scratch_identity):
+            raise RecoveryRequired("Verification scratch identity changed")
+        shutil.rmtree(scratch)
 
     def _tree(self, workspace, state, profile, *, staged):
         patch = self.patch_engine
@@ -326,6 +343,7 @@ class VerificationEngine:
             for root in (workspace.path, workspace.origin)
         ):
             raise ExecutionBlocked("Scratch must be separate from both workspaces")
+        root_identity = self._directory_identity(self.scratch_root)
         if commands:
             self.logs.initialize()
         for command, configured in zip(commands, profile.verification.commands):
@@ -334,7 +352,10 @@ class VerificationEngine:
             if cancelled():
                 stopped = True
                 break
+            if self._directory_identity(self.scratch_root) != root_identity:
+                raise RecoveryRequired("Verification scratch root changed")
             scratch = Path(tempfile.mkdtemp(prefix="verify-", dir=self.scratch_root))
+            scratch_identity = self._directory_identity(scratch)
             try:
                 # Earlier trusted checks may have changed PATH targets or files.
                 # Revalidate immediately before each launch, not just at batch entry.
@@ -351,10 +372,10 @@ class VerificationEngine:
                     timeout=profile.execution.command_timeout_seconds,
                     max_bytes=profile.execution.max_log_bytes, cancelled=cancelled)
                 if result.cleanup_confirmed:
-                    shutil.rmtree(scratch)
+                    self._remove_scratch(scratch, root_identity, scratch_identity)
             except ExecutionBlocked:
                 # No process was started by an ExecutionBlocked runner.
-                shutil.rmtree(scratch)
+                self._remove_scratch(scratch, root_identity, scratch_identity)
                 checks.append(VerificationCheck(name=command.name, status="blocked",
                                                 exit_code=None, duration_ms=0,
                                                 excerpt="Execution unavailable; inspect locally."))

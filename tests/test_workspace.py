@@ -128,3 +128,37 @@ def test_mismatched_worktree_backlink(fixture_repo):
     with pytest.raises(WorkspaceError):
         manager.assert_owned(workspace)
     assert workspace.path.exists()
+
+
+def test_runtime_overlap_refused_before_repository_mutation(tmp_path, fixture_repo):
+    origin, original_manager = fixture_repo
+    from automation.runtime import Runtime
+    from automation.services import build_engine
+    runtime = Runtime.initialize(tmp_path / "runtime")
+    engine = build_engine(runtime)
+    nested = runtime.root / "inbox" / "repo"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    with pytest.raises(WorkspaceError, match="outside the origin"):
+        engine.manager.create(nested)
+    assert not (nested / ".git" / "local-ai-orchestrator.lock").exists()
+    assert not list(engine.manager.worktrees.iterdir())
+    inside = Runtime.initialize(origin / "private-runtime")
+    with pytest.raises(WorkspaceError, match="outside the origin"):
+        build_engine(inside).manager.create(origin)
+    assert not (origin / ".git" / "local-ai-orchestrator.lock").exists()
+
+
+def test_repository_lock_hardlink_is_rejected(fixture_repo, tmp_path):
+    import os
+    origin, manager = fixture_repo
+    workspace = manager.create(origin)
+    lock = manager._lock_path(workspace.common_dir)
+    other = tmp_path / "shared-lock"
+    try:
+        os.link(lock, other)
+    except OSError:
+        pytest.skip("Hard links unavailable")
+    with pytest.raises(WorkspaceError, match="Invalid repository lock"):
+        manager.assert_owned(workspace)
+    assert lock.exists() and other.exists()
