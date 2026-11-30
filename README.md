@@ -161,3 +161,7 @@ start.bat check
 For an exact commit check, use `.venv\Scripts\python.exe scripts\verify_release.py --expected-commit FULL_SHA`.
 
 The wrapper reports the exact commit and pass/fail for dependency, Python syntax, runner, offline demo and pytest checks. It never certifies browser behavior or live provider permissions. Read [the local handoff](docs/P8E_HANDOFF.md) for release gates and targeted fix instructions. No stable release has been approved.
+
+### Optional real-browser acceptance
+
+The separate Browser acceptance workflow installs test-only Playwright and Chromium on Windows and Linux. It uses a fresh disposable Git repository and runtime, real loopback HTTP and a deterministic local response bundle. It checks creation, pause/resume, context selection, prompt clipboard, patch approval, verification, export, release and narrow-screen overflow. It makes no live provider calls. To run locally after installing the project, install Playwright with `python -m pip install "playwright>=1.50,<2"`, then `python -m playwright install chromium` and `python tests/browser_acceptance.py`. This is not a live Codex test or full accessibility audit.
