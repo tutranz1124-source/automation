@@ -365,3 +365,14 @@ def test_handoff_endpoint_requires_local_token(monkeypatch):
         result = c.get(url, headers=AUTH)
         assert result.json() == {"session_id":"a"*32,"patch":"fixture"}
         assert result.headers["Cache-Control"] == "no-store"
+
+
+def test_ide_location_requires_local_token(monkeypatch):
+    from automation import dashboard
+    monkeypatch.setattr(dashboard, "workspace_location", lambda engine, session: {"session_id":session})
+    with TestClient(create_app(SimpleNamespace(), token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        url = "/api/sessions/" + "a"*32 + "/workspace-location"
+        assert c.get(url).status_code == 401
+        assert c.get(url, headers=AUTH).json() == {"session_id":"a"*32}
+        assert c.get(url, headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403

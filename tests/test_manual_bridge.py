@@ -221,3 +221,28 @@ def test_compact_prompt_preserves_task_source_and_response_binding(controller):
             full["previous_feedback"].pop(key)
         assert small == full
         assert len(compact.encode("utf-8")) < len(normal.encode("utf-8"))
+
+
+def test_ide_location_verified_and_released(controller):
+    from automation.ide import workspace_location
+    root, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    result = workspace_location(engine, state.session_id)
+    assert result["revision"] == state.revision
+    assert result["origin_path"] == str(root.resolve())
+    assert result["worktree_path"] == str(engine.manager.worktrees / state.worktree_id)
+    assert result["accepted_commit"] == state.last_accepted_commit
+    assert result["released"] is False
+    assert engine.store.get(state.session_id) == state
+    worktree = Path(result["worktree_path"])
+    (worktree / "src/a.txt").write_text("unexpected\n")
+    from automation.patch_engine import RecoveryRequired
+    with pytest.raises(RecoveryRequired):
+        workspace_location(engine, state.session_id)
+    (worktree / "src/a.txt").write_text("original\n")
+    state = engine.cancel_waiting(state.session_id)
+    engine.release(state.session_id, confirmed=True)
+    result = workspace_location(engine, state.session_id)
+    assert result["released"] is True
+    assert result["worktree_path"] is None
+    assert result["origin_path"] == str(root.resolve())

@@ -43,6 +43,10 @@ For a terminal session, use Accepted changes → Review export → Download patc
 
 The manual Dashboard defaults to Compact prompt. It removes JSON formatting whitespace and repeated previous-feedback metadata, and keeps Unicode text directly readable. All task content, selected source, response binding and verification results remain intact. Uncheck it for the expanded legacy representation. Both Manual and Codex previews show exact UTF-8 byte counts; these are not token counts. No tokenizer or external service is required. Independent provider calls still receive complete selected context.
 
+### IDE folder handoff
+
+Expand Open in local IDE on a waiting, paused or terminal session and select Find workspace. Copy the verified managed folder path into your editor's Open Folder dialog for read-only review. Avoid editor extensions or background tasks that modify managed files. Copy original folder is available separately for manual patch review/apply. After release, the managed folder is unavailable and only the original folder is offered. Ownership, checkpoint and release evidence are rechecked before copying. No editor process, command, custom URI or shell is launched by the server.
+
 ## Experimental manual workflow
 
 Start with a disposable clean Git repository. Copy config/example.yaml to a private profile outside the tool repo. Set its real project root, explicit allowed paths and trusted local verification commands. The example remains blocked. Only for code you trust and after reviewing commands, set verification.mode to trusted_project and security.require_network_denial to false. This is not a sandbox. On Windows use a native executable (e.g. python.exe or node.exe), not .cmd/.bat. Avoid commands that write to the worktree. Save the task in a private UTF-8 text file.
