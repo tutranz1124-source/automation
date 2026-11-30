@@ -33,6 +33,22 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
     sub.add_parser("storage", help="Inspect existing runtime sizes without modifying files")
+    maintenance = sub.add_parser("maintenance-plan", help="Review offline storage and worktree release candidates")
+    maintenance.add_argument("--confirm-stopped", action="store_true",
+                             help="Confirm all runtime and target repository writers are stopped")
+    backup = sub.add_parser("backup-plan", help="Inspect offline backup scope and accepted checkpoints")
+    backup.add_argument("--confirm-stopped", action="store_true",
+                        help="Confirm all runtime and target repository writers are stopped")
+    create_backup = sub.add_parser("backup-create", help="Create a private offline checkpoint backup")
+    create_backup.add_argument("destination", type=Path)
+    create_backup.add_argument("--confirm-stopped", action="store_true",
+                               help="Confirm all runtime and target repository writers are stopped")
+    verify_backup = sub.add_parser("backup-verify", help="Verify a trusted local backup package")
+    verify_backup.add_argument("source", type=Path)
+    restore_backup = sub.add_parser("backup-recover", help="Recover evidence and Git history into a new directory")
+    restore_backup.add_argument("source", type=Path)
+    restore_backup.add_argument("destination", type=Path)
+    restore_backup.add_argument("--confirm", action="store_true", help="Explicitly create a separate recovery directory")
     update = sub.add_parser("update-check", help="Inspect offline runtime metadata before an update")
     update.add_argument("--confirm-stopped", action="store_true",
                         help="Confirm all orchestrator, runner and provider processes are stopped")
@@ -130,6 +146,33 @@ def main(argv=None) -> int:
             from .storage import storage_inventory
             _json(storage_inventory(args.runtime or default_runtime()))
             return 0
+        if args.command in {"backup-verify", "backup-recover"}:
+            from .backup_recovery import verify_backup, recover_backup
+            if args.command == "backup-verify":
+                result = verify_backup(args.source)
+                success = result["backup_verified"]
+            else:
+                result = recover_backup(args.source, args.destination, args.runtime or default_runtime(),
+                                        confirmed=args.confirm)
+                success = result["recovery_created"]
+            _json(result)
+            return 0 if success else 1
+        if args.command == "backup-create":
+            from .backup_package import create_checkpoint_backup
+            result = create_checkpoint_backup(args.runtime or default_runtime(), args.destination,
+                                              confirmed=args.confirm_stopped)
+            _json(result)
+            return 0 if result["backup_created"] else 1
+        if args.command == "maintenance-plan":
+            from .maintenance import inspect_maintenance
+            result = inspect_maintenance(args.runtime or default_runtime(), confirmed=args.confirm_stopped)
+            _json(result)
+            return 0 if result["plan_ready"] else 1
+        if args.command == "backup-plan":
+            from .backup_plan import inspect_backup
+            result = inspect_backup(args.runtime or default_runtime(), confirmed=args.confirm_stopped)
+            _json(result)
+            return 0 if result["plan_ready"] else 1
         if args.command == "update-check":
             from .update_readiness import inspect_update
             result = inspect_update(args.runtime or default_runtime(), confirmed=args.confirm_stopped)

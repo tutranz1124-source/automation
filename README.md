@@ -69,6 +69,24 @@ A Git checkout is the recommended installation because it preserves the exact co
 
 No installer, application update daemon, public release tag or automatic runtime migration approval is added. Source snapshots are temporary CI artifacts, not a stable release declaration.
 
+### Backup inventory (offline)
+
+Run `start.bat backup-plan --confirm-stopped` only after stopping all runtime and target repository writers. It checks the database scope and verifies each paused or terminal session against its retained Git checkpoint. The local report contains repository paths and commit identities; keep it private. It creates no backup and does not prove restoration or process shutdown.
+
+To capture the verified scope, use a new private destination outside the runtime and every target repository, with an existing parent directory:
+
+```bat
+start.bat backup-create "D:\PrivateBackups\workbench-001" --confirm-stopped
+```
+
+The command copies stopped databases, creates one self-contained Git bundle per checkpoint, verifies each bundle in an empty disposable bare repository and records SHA-256 and sizes in a final manifest. It will not overwrite an existing destination; partial output is retained without a completed manifest on failure. Keep backups private: database contents and full reachable checkpoint history are not encrypted by the application. Keep repository writers stopped throughout. No automatic restore, live session relocation, remote upload, disk quota or retention policy is introduced.
+
+Independently verify a trusted local backup with `start.bat backup-verify "D:\PrivateBackups\workbench-001"`. Recover evidence and Git history into a separate new directory with `start.bat backup-recover "D:\PrivateBackups\workbench-001" "D:\Recovery\workbench-001" --confirm`. Verification checks the exact package layout, manifest hashes, database schema and session bindings, and unpacks bundles into empty bare repositories. Recovery creates `evidence/` (database copies) and `repositories/` (bare Git repositories retaining the accepted branches). Never launch the application with a backup, recovery directory or its evidence folder as the runtime. Reserved manifest and recovery markers cause normal runtime initialization to refuse these locations, including partial captures. Do not remove markers or copy recovered state into another runtime to bypass this protection. Existing absolute repository/worktree bindings are not rewritten; live session resume and relocation are unsupported. Only same-platform, same-application-version packages are supported by this initial recovery implementation. Treat the packages as private trusted local data, not untrusted downloads or signed archives. See [P13 backup design](docs/P13_BACKUP.md).
+
+### Storage retention review
+
+Use `start.bat storage` for a general bounded runtime inventory, or `start.bat maintenance-plan --confirm-stopped` for an offline retention review after stopping all runtime and repository writers. The latter reuses backup-scope validation and lists paused workspaces to retain, verified terminal worktrees to review for release, and already released sessions. Worktree sizes are bounded logical-byte estimates, not guaranteed reclaimed disk space. Incomplete measurements are flagged, never treated as exact totals. Back up and independently verify before releasing, then use the existing session maintenance control or `start.bat release SESSION_ID --confirm`. A plan is not execution authorization, and it does not verify a backup. Session history, Git branches, databases, logs, artifacts, scratch, inbox and external backups are retained; no automatic deletion or archive relocation is performed.
+
 ## Local dashboard
 
 Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
