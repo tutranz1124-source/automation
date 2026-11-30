@@ -11,11 +11,20 @@ if errorlevel 1 (
   echo Python 3.11 or newer is required. Repair or recreate the local environment.
   exit /b 1
 )
+if /i "%~1"=="check" goto check
 if "%~1"=="" (
-  ".venv\Scripts\python.exe" -m automation --help
+  ".venv\Scripts\python.exe" -m automation serve
 ) else (
   ".venv\Scripts\python.exe" -m automation %*
 )
+exit /b %errorlevel%
+
+:check
+if not "%~2"=="" (
+  echo Use start.bat check without arguments, or run scripts\verify_release.py directly.
+  exit /b 1
+)
+".venv\Scripts\python.exe" scripts\verify_release.py
 exit /b %errorlevel%
 
 :install

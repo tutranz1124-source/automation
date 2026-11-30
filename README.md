@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: experimental release candidate source; platform and live-provider release gates remain unverified.**
+**Status: experimental release candidate. Windows and Ubuntu offline CI passed on the runtime baseline; browser behavior, local-machine acceptance and live-provider permissions remain separate release gates.**
 
 ## Local setup (Windows)
 
@@ -10,9 +10,9 @@ Python 3.11+ and Git are required. From the repository root:
 
 ```bat
 start.bat install
-start.bat init
-start.bat validate-profile config\example.yaml
-.venv\Scripts\python.exe -m pytest
+start.bat doctor --probe-runner
+start.bat demo
+start.bat
 ```
 
 Alternatively create a virtual environment and install with `python -m pip install -e ".[dev]"`. Use `python -m automation --help`.
@@ -21,7 +21,7 @@ Runtime defaults to local application data (or XDG data directory on Unix). Over
 
 ## Local dashboard
 
-Run `start.bat serve` after installing updated dependencies, then open the private URL printed in the terminal. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
+Run `start.bat` (or `start.bat serve`) after installing updated dependencies, then open the private URL printed in the terminal. `start.bat --help` lists CLI commands. It listens only on `127.0.0.1:8765` by default; do not share the launch token. The dashboard supports session selection, profile review, task creation, prompt preview, patch review/import, feedback and session controls. Select either the separate envelope/patch format or a single JSON bundle before generating the manual prompt. Review the response and explicitly approve before applying. Pause a waiting session before leaving the machine; closing the browser does not pause its provider deadline. Review the execution policy before starting. See [P5-B UI](docs/P5B_UI.md).
 
 ## Experimental manual workflow
 
@@ -85,7 +85,7 @@ Review the exact first prompt and authorize both sharing and trusted execution. 
 
 ### Local environment diagnostics
 
-Run `start.bat doctor` to check installed dependencies, Git and runner availability without accessing a target project or Codex. Run `start.bat doctor --probe-runner` to execute a disposable Python stdout/process-cleanup probe. A successful probe does not verify sandbox permissions or provider authentication. The launcher no longer creates environments on ordinary commands: run `start.bat install` explicitly. Installation includes `pip check`. See [P7-D runtime notes](docs/P7D_WINDOWS.md).
+Run `start.bat doctor` to check installed dependencies, Git and runner availability without accessing a target project or Codex. Run `start.bat doctor --probe-runner` to execute a disposable Python stdout/process-cleanup probe. If cleanup is unconfirmed, Doctor retains the temporary directory and reports its local path; inspect processes before removing it. A successful probe does not verify sandbox permissions or provider authentication. The launcher no longer creates environments on ordinary commands: run `start.bat install` explicitly. Installation includes `pip check`. See [P7-D runtime notes](docs/P7D_WINDOWS.md).
 
 ## Offline acceptance demo
 
@@ -107,7 +107,9 @@ This checks version, required help flags and reported login mode; it does not se
 From a clean trusted checkout after installation:
 
 ```bat
-.venv\Scripts\python.exe scripts\verify_release.py
+start.bat check
 ```
+
+For an exact commit check, use `.venv\Scripts\python.exe scripts\verify_release.py --expected-commit FULL_SHA`.
 
 The wrapper reports the exact commit and pass/fail for dependency, Python syntax, runner, offline demo and pytest checks. It never certifies browser behavior or live provider permissions. Read [the local handoff](docs/P8E_HANDOFF.md) for release gates and targeted fix instructions. No stable release has been approved.

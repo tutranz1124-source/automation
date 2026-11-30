@@ -3,6 +3,7 @@ from importlib import metadata
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import sys
 import tempfile
 
@@ -29,8 +30,10 @@ def diagnose(*, probe_runner=False):
         from .windows_runner import available, run_trusted_windows
         checks["runner_available"] = available()
         runner = run_trusted_windows
-    with tempfile.TemporaryDirectory(prefix="automation-doctor-") as tmp:
-        root = Path(tmp).resolve()
+    root = Path(tempfile.mkdtemp(prefix="automation-doctor-")).resolve()
+    cleanup_confirmed = True
+    retained_directory = None
+    try:
         hooks = root / "hooks"
         hooks.mkdir()
         try:
@@ -47,12 +50,26 @@ def diagnose(*, probe_runner=False):
                 try:
                     command = ApprovedCommand("doctor", exe, _hash_file(exe),
                                               ("-c", "print('automation-runner-ok')"), True)
+                    # A runner exception may occur after launch. Preserve
+                    # scratch unless the runner positively confirms cleanup.
+                    cleanup_confirmed = False
                     result = runner(command, root, root, timeout=10, max_bytes=1024)
+                    cleanup_confirmed = result.cleanup_confirmed is True
                     checks["runner_probe"] = (result.status == "pass" and result.exit_code == 0
                                               and result.cleanup_confirmed
                                               and result.log.strip() == b"automation-runner-ok")
                 except (OSError, ValueError, RuntimeError):
                     pass
+    finally:
+        if cleanup_confirmed:
+            try:
+                shutil.rmtree(root)
+            except OSError:
+                retained_directory = str(root)
+        else:
+            retained_directory = str(root)
+    checks["scratch_cleanup"] = retained_directory is None
     return {"ready": all(checks.values()), "platform": os.name, "checks": checks,
             "versions": versions, "runner_probe_requested": probe_runner,
-            "sandbox_verified": False, "provider_verified": False}
+            "sandbox_verified": False, "provider_verified": False,
+            "retained_directory": retained_directory}
