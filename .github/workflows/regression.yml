@@ -24,7 +24,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install
         id: install
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -c requirements-constraints.txt -e ".[dev]"
       - name: Dependency consistency
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m pip check

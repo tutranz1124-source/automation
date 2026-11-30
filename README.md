@@ -2,7 +2,7 @@
 
 Windows-first, local-first tool for applying AI-generated patches to isolated Git workspaces, verifying them, and returning concise feedback.
 
-**Status: experimental release candidate. Windows and Ubuntu offline CI passed on the runtime baseline; browser behavior, local-machine acceptance and live-provider permissions remain separate release gates.**
+**Status: experimental release candidate. Windows and Ubuntu regression and Chromium manual-workflow acceptance passed; actual local-machine installation and live-provider permissions remain separate release gates.**
 
 ## Local setup (Windows)
 
@@ -15,9 +15,59 @@ start.bat demo
 start.bat
 ```
 
-Alternatively create a virtual environment and install with `python -m pip install -e ".[dev]"`. Use `python -m automation --help`.
+Run `start.bat version` to identify the exact local source commit, checkout cleanliness, package version and whether the imported module resolves to this checkout. This is an installation-identity check, not a dependency audit. `start.bat install` now checks the same identity after dependency and Doctor checks.
+
+### Updating an existing installation
+
+Pause waiting sessions and finish any active operations or provider batches. Close the local dashboard server and all other orchestrator processes before changing source or dependencies. From a clean trusted checkout, record the current commit with `start.bat version`. Run `start.bat update-check --confirm-stopped` before pulling, and review the result. This offline metadata preflight refuses SQLite sidecars, mismatched schema versions, active/recovery sessions, unresolved provider attempts and incomplete releases/receipts. It does not initialize or migrate databases, verify backups or prove processes have stopped; the confirmation is your responsibility. Historical unconfirmed cleanup requires local inspection. Do not remove sidecars or edit records to bypass a blocker. Once reviewed, then run:
+
+```bat
+git pull --ff-only origin main
+start.bat install
+start.bat version
+start.bat doctor --probe-runner
+```
+
+Stop if any command fails. Repeat `start.bat update-check --confirm-stopped` after updating the installation but before starting the dashboard. A schema mismatch needs a separate reviewed migration procedure; do not use normal startup to bypass it. Do not force reset, delete runtime data, or automatically downgrade a database. Source rollback and runtime recovery are separate operations; back up important runtime and retained Git branches before updating. No automatic pull, dependency upgrade, schema downgrade or destructive environment repair is performed by the launcher. The Windows launcher CI separately exercises installation and offline commands from a parent folder with a space-containing checkout path.
+
+Alternatively create a virtual environment and install with `python -m pip install -c requirements-constraints.txt -e ".[dev]"`. Use `python -m automation --help`.
 
 Runtime defaults to local application data (or XDG data directory on Unix). Override with `--runtime PATH` before the subcommand; use a dedicated private directory outside all target repositories.
+
+### Repairing a broken local Python environment
+
+Close the dashboard, stop all orchestrator/provider/runner processes, and stop any other Python process using this checkout's environment. Keep runtime and project backups separate. If the old Python still works, first run the update-readiness check. If the old Python cannot run, inspect the stopped runtime independently before resuming it.
+
+```bat
+start.bat preserve-env --confirm-stopped
+start.bat install
+start.bat version
+start.bat update-check --confirm-stopped
+start.bat doctor --probe-runner
+```
+
+The preserve command uses the system Python launcher rather than the damaged environment. It renames only the checkout's local `.venv` to a unique ignored `.venv-recovery-...` directory; it does not delete or execute its contents. A missing marker, redirected path or occupied destination is refused. Do not put runtime or project data inside a virtual environment. The preserved environment is not portable and should not be executed under its recovery name. If reinstallation fails, keep both directories and inspect the error; no automatic deletion or restoration occurs. To restore a previously working environment, stop all processes, preserve any new environment separately, then manually move the original directory back to its exact original path. This does not roll back source, schema or runtime changes. Never use an old application version against a newer database without compatibility review.
+
+### Dependency baseline
+
+`requirements-constraints.txt` records the package versions observed in the successful Windows/Ubuntu regression, Chromium and launcher jobs. Explicit `start.bat install` and all three CI paths use these constraints; ordinary startup never invokes pip. Optional browser packages are constrained but not installed by the launcher. Existing environments may be brought back to the tested versions by an explicit install; finish active work first. Package metadata in `pyproject.toml` retains its supported ranges. This is a version baseline, not a hash-locked or offline wheel supply chain; Python 3.11 and 3.13 on Windows and Ubuntu are the tested matrix, not every Python version or platform. Build tools and any additional platform-specific dependencies are not fully locked. Keep this file under review for dependency security and refresh it deliberately with all CI gates, rather than indefinitely freezing versions or automatically upgrading them.
+
+### Source distribution and command reference
+
+A Git checkout is the recommended installation because it preserves the exact commit identity and permits fast-forward updates. The Windows launcher workflow also builds a tracked-source ZIP with a JSON manifest (actual archived commit and SHA-256), extracts it into a new directory, and exercises installation, version reporting, the runner and offline demo before retaining the CI artifact. The archive contains source, not an installed environment, runtime backup or signed release. It does not include Git history; use a new verified snapshot or a normal Git clone for future updates. The archive's manifest is an integrity reference, not an independent signature. Do not run `git pull` or the Git-based release gate in an extracted source archive.
+
+| Task | Command |
+| --- | --- |
+| Install or explicitly refresh dependencies | `start.bat install` |
+| Start the local dashboard | `start.bat` |
+| Identify installation | `start.bat version` |
+| Inspect stopped runtime | `start.bat update-check --confirm-stopped` |
+| Check disposable runner | `start.bat doctor --probe-runner` |
+| Preserve a damaged environment | `start.bat preserve-env --confirm-stopped` |
+| Run offline workflow fixture | `start.bat demo` |
+| Run source-checkout release checks | `start.bat check` |
+
+No installer, application update daemon, public release tag or automatic runtime migration approval is added. Source snapshots are temporary CI artifacts, not a stable release declaration.
 
 ## Local dashboard
 
@@ -164,4 +214,4 @@ The wrapper reports the exact commit and pass/fail for dependency, Python syntax
 
 ### Optional real-browser acceptance
 
-The separate Browser acceptance workflow installs test-only Playwright and Chromium on Windows and Linux. It uses a fresh disposable Git repository and runtime, real loopback HTTP and a deterministic local response bundle. It checks creation, pause/resume, context selection, prompt clipboard, patch approval, verification, export, release and narrow-screen overflow. It makes no live provider calls. To run locally after installing the project, install Playwright with `python -m pip install "playwright>=1.50,<2"`, then `python -m playwright install chromium` and `python tests/browser_acceptance.py`. This is not a live Codex test or full accessibility audit.
+The separate Browser acceptance workflow installs test-only Playwright and Chromium on Windows and Linux. It uses a fresh disposable Git repository and runtime, real loopback HTTP and a deterministic local response bundle. It checks creation, pause/resume, context selection, prompt clipboard, patch approval, verification, export, release and narrow-screen overflow. It makes no live provider calls. To run locally after installing the project, install Playwright with `python -m pip install -c requirements-constraints.txt "playwright>=1.50,<2"`, then `python -m playwright install chromium` and `python tests/browser_acceptance.py`. This is not a live Codex test or full accessibility audit.

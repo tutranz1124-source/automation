@@ -33,6 +33,9 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize local runtime and database")
     sub.add_parser("storage", help="Inspect existing runtime sizes without modifying files")
+    update = sub.add_parser("update-check", help="Inspect offline runtime metadata before an update")
+    update.add_argument("--confirm-stopped", action="store_true",
+                        help="Confirm all orchestrator, runner and provider processes are stopped")
     demo = sub.add_parser("demo", help="Run offline disposable three-iteration acceptance fixture")
     demo.add_argument("--keep", action="store_true", help="Retain successful fixture for inspection")
     doctor = sub.add_parser("doctor", help="Check local dependencies and optional disposable runner probe")
@@ -127,6 +130,11 @@ def main(argv=None) -> int:
             from .storage import storage_inventory
             _json(storage_inventory(args.runtime or default_runtime()))
             return 0
+        if args.command == "update-check":
+            from .update_readiness import inspect_update
+            result = inspect_update(args.runtime or default_runtime(), confirmed=args.confirm_stopped)
+            _json(result)
+            return 0 if result["metadata_ready"] else 1
         runtime = Runtime.initialize(args.runtime or default_runtime())
         store = StateStore(runtime.database)
         store.initialize()
