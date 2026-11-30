@@ -253,8 +253,10 @@ def test_body_validation_uses_worker_thread():
     import threading
     from automation.dashboard import _body
 
+    from starlette.datastructures import Headers
+
     class Request:
-        headers = {"content-type": "application/json"}
+        headers = Headers({"content-type": "application/json"})
 
         async def stream(self):
             yield b'{"sample":true}'
@@ -393,3 +395,32 @@ def test_storage_inventory_endpoint_is_private(monkeypatch, tmp_path):
         assert c.get("/api/storage").status_code == 401
         assert c.get("/api/storage", headers=AUTH).json() == {"total_bytes":10}
         assert c.get("/api/storage", headers={**AUTH,"Host":"attacker.invalid"}).status_code == 403
+
+
+@pytest.mark.parametrize("headers", [
+    {"Origin": "https://other.invalid"},
+    {"Sec-Fetch-Site": "cross-site"},
+    {"Sec-Fetch-Site": "same-site"},
+])
+def test_cross_origin_read_rejected_even_with_token(client, headers):
+    assert client.get("/api/health", headers={**AUTH, **headers}).status_code == 403
+
+
+def test_same_origin_browser_metadata_allowed(client):
+    assert client.get("/api/health", headers={**AUTH, "Sec-Fetch-Site": "same-origin"}).status_code == 200
+
+
+def test_ambiguous_content_type_rejected(client):
+    headers = list(WRITE.items()) + [("Content-Type", "application/json"),
+                                     ("Content-Type", "text/plain")]
+    response = client.post("/api/sessions/" + "a"*32 + "/control/release",
+                           headers=headers, content=b'{"confirm":true}')
+    assert response.status_code == 415
+
+
+def test_ambiguous_request_framing_rejected(client):
+    response = client.post("/api/sessions/" + "a"*32 + "/control/release",
+                           headers={**WRITE, "Content-Type": "application/json",
+                                    "Content-Length": "16", "Transfer-Encoding": "chunked"},
+                           content=b'{"confirm":true}')
+    assert response.status_code == 400

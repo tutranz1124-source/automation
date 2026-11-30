@@ -274,3 +274,50 @@ def test_preflight_returns_sanitized_version(tmp_path, monkeypatch):
     assert result["chatgpt_login_reported"] is True
     assert len(result["policy_sha256"]) == 64
     assert list(scratch.iterdir()) == []
+
+
+def test_preflight_session_change_prevents_inference(controller, tmp_path, monkeypatch):
+    from automation import codex_provider as module
+    import sys
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    approval = engine.approve(state.session_id, confirmed=True)
+    home = tmp_path / "dedicated-home"
+    home.mkdir()
+    transport = module.CodexTransport.create(Path(sys.executable).resolve(), home,
+                                             engine.verifier.scratch_root)
+    calls = []
+
+    def preflight(self, **kwargs):
+        engine.pause(state.session_id)
+
+    def generate(self, *args, **kwargs):
+        calls.append("inference")
+        pytest.fail("Stale prompt disclosed")
+
+    monkeypatch.setattr(module.CodexTransport, "preflight", preflight)
+    monkeypatch.setattr(module.CodexTransport, "generate", generate)
+    with pytest.raises(ProviderStopped, match="Session changed before inference"):
+        run_batch(engine, state.session_id, transport, include=["src/a.txt"],
+                  max_calls=1, approved=True, approval=approval, compatibility_confirmed=True)
+    assert not calls
+    assert engine.store.get(state.session_id).state == "PAUSED"
+    assert AttemptLedger(engine.store).history(state.session_id)[0]["status"] == "stopped"
+
+
+def test_provider_home_inside_runtime_refused(controller, monkeypatch):
+    from automation import codex_provider as module
+    import sys
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True)
+    approval = engine.approve(state.session_id, confirmed=True)
+    home = engine.store.path.parent / "provider-home"
+    home.mkdir()
+    transport = module.CodexTransport.create(Path(sys.executable).resolve(), home,
+                                             engine.verifier.scratch_root)
+    monkeypatch.setattr(module.CodexTransport, "preflight",
+                        lambda *a, **k: pytest.fail("Unexpected provider launch"))
+    with pytest.raises(ValueError):
+        run_batch(engine, state.session_id, transport, include=[], max_calls=1,
+                  approved=True, approval=approval, compatibility_confirmed=True)
+    assert AttemptLedger(engine.store).history(state.session_id) == []
