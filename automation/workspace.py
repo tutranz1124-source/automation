@@ -33,16 +33,33 @@ class WorkspaceManager:
 
     A stale lock requires explicit operator recovery. P4 will reconcile intents.
     """
-    def __init__(self, git: Git, worktrees: Path):
+    def __init__(self, git: Git, worktrees: Path, *, runtime_root: Path | None = None):
         self.git = git
         reject_redirect(worktrees)
         self.worktrees = worktrees.resolve(strict=True)
         reject_redirect(self.worktrees)
         if not self.worktrees.is_dir():
             raise WorkspaceError("Invalid worktree storage")
+        self.runtime_root = None
+        if runtime_root is not None:
+            reject_redirect(runtime_root)
+            self.runtime_root = runtime_root.resolve(strict=True)
+            if not self.runtime_root.is_dir() or self.worktrees != self.runtime_root / "worktrees":
+                raise WorkspaceError("Invalid runtime/worktree boundary")
+
+    def _assert_storage(self, origin: Path):
+        for path in (self.runtime_root, self.worktrees):
+            if path is None:
+                continue
+            reject_redirect(path)
+            if not path.is_dir() or path.resolve(strict=True) != path:
+                raise WorkspaceError("Managed storage is redirected or missing")
+            if _within(path, origin) or _within(origin, path):
+                raise WorkspaceError("Managed storage must be outside the origin")
 
     def _origin(self, requested: Path) -> tuple[Path, Path]:
         origin = requested.resolve(strict=True)
+        self._assert_storage(origin)
         if not origin.is_dir():
             raise WorkspaceError("Origin must be a directory")
         marker = origin / ".git"
@@ -58,8 +75,6 @@ class WorkspaceManager:
                                     "--git-common-dir")).resolve(strict=True)
         if actual != origin or common != marker.resolve(strict=True):
             raise WorkspaceError("Unexpected repository layout")
-        if _within(self.worktrees, origin) or _within(origin, self.worktrees):
-            raise WorkspaceError("Managed worktrees must be outside the origin")
         return origin, common
 
     @staticmethod
@@ -135,6 +150,8 @@ class WorkspaceManager:
         path = self._lock_path(common)
         reject_redirect(path)
         try:
+            if not path.is_file() or path.stat().st_nlink != 1:
+                raise WorkspaceError("Invalid repository lock file")
             with path.open("rb") as stream:
                 raw = stream.read(4097)
             if len(raw) > 4096 or json.loads(raw)["token"] != token:
@@ -201,7 +218,10 @@ class WorkspaceManager:
         if (workspace.path != self.worktrees / workspace.lock_token
                 or workspace.branch != "automation/" + workspace.lock_token):
             raise WorkspaceError("Unexpected workspace identity")
+        self._assert_storage(workspace.origin)
         reject_redirect(workspace.path)
+        if workspace.path.resolve(strict=True) != workspace.path:
+            raise WorkspaceError("Managed worktree is redirected")
         self._validate_link(workspace)
         self._assert_lock(workspace.common_dir, workspace.lock_token)
         self.git.validate_config(workspace.path)

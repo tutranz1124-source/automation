@@ -84,6 +84,15 @@ def find_windows_executable(name: str, directories: list[Path]) -> Path | None:
     return None
 
 
+def _check_executable_location(executable: Path, forbidden: tuple[Path, ...]) -> None:
+    # Check both the invocation path and resolved target; keep venv invocation
+    # semantics, but never allow a managed project to supply the executable.
+    resolved = executable.resolve(strict=True)
+    if any(path.is_relative_to(root) for root in forbidden
+           for path in (executable, resolved)):
+        raise ExecutionBlocked("Executable inside managed project storage")
+
+
 def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) -> LocalApproval:
     if confirmed is not True:
         raise ExecutionBlocked("Explicit local approval required")
@@ -93,10 +102,8 @@ def approve_local(profile: ProjectProfile, session_id: str, *, confirmed: bool) 
         # Never resolve executable from the target workspace or a relative PATH entry.
         # Keep the absolute invocation path (including virtualenv symlinks).
         executable = resolve_native_executable(command.argv[0])
-        resolved_executable = executable.resolve(strict=True)
         origin = Path(profile.project.root).resolve(strict=True)
-        if resolved_executable.is_relative_to(origin) or executable.is_relative_to(origin):
-            raise ExecutionBlocked("Executables inside target origin are not approved")
+        _check_executable_location(executable, (origin,))
         commands.append(ApprovedCommand(command.name, executable, _hash_file(executable),
                                         tuple(command.argv[1:]), command.required))
     return LocalApproval(session_id, profile_digest(profile), tuple(commands))
@@ -262,16 +269,40 @@ class VerificationEngine:
         if len(approval.commands) != len(profile.verification.commands):
             raise ExecutionBlocked("Approved command list changed")
         for approved, configured in zip(approval.commands, profile.verification.commands):
-            if (approved.name != configured.name or approved.arguments != tuple(configured.argv[1:])
-                    or approved.required != configured.required
-                    or not approved.executable.is_absolute()
-                    or approved.executable.is_relative_to(workspace.path)
-                    or approved.executable.is_relative_to(workspace.origin)
-                    or approved.executable.resolve(strict=True).is_relative_to(workspace.path)
-                    or approved.executable.resolve(strict=True).is_relative_to(workspace.origin)
-                    or _hash_file(approved.executable) != approved.executable_digest):
-                raise ExecutionBlocked("Approved command changed")
+            self._check_command(approved, configured, workspace)
         return approval.commands
+
+    def _check_command(self, approved, configured, workspace):
+        # Bind the approved executable to argv[0], not just its arguments and
+        # caller-supplied hash. A changed PATH resolution requires fresh approval.
+        if (approved.name != configured.name or approved.arguments != tuple(configured.argv[1:])
+                or approved.required != configured.required
+                or not approved.executable.is_absolute()
+                or approved.executable != resolve_native_executable(configured.argv[0])):
+            raise ExecutionBlocked("Approved command changed")
+        manager = self.patch_engine.manager
+        forbidden = (workspace.origin, workspace.path, manager.worktrees, self.scratch_root)
+        if manager.runtime_root is not None:
+            forbidden += (manager.runtime_root,)
+        _check_executable_location(approved.executable, forbidden)
+        if _hash_file(approved.executable) != approved.executable_digest:
+            raise ExecutionBlocked("Approved executable changed")
+
+    @staticmethod
+    def _directory_identity(path):
+        reject_redirect(path)
+        if not path.is_dir() or path.resolve(strict=True) != path:
+            raise RecoveryRequired("Verification scratch is redirected or missing")
+        info = path.stat()
+        return info.st_dev, info.st_ino
+
+    def _remove_scratch(self, scratch, root_identity, scratch_identity):
+        # A trusted command may accidentally rename or redirect scratch.
+        # Never remove an unexpected replacement directory.
+        if (self._directory_identity(self.scratch_root) != root_identity
+                or self._directory_identity(scratch) != scratch_identity):
+            raise RecoveryRequired("Verification scratch identity changed")
+        shutil.rmtree(scratch)
 
     def _tree(self, workspace, state, profile, *, staged):
         patch = self.patch_engine
@@ -312,16 +343,26 @@ class VerificationEngine:
             for root in (workspace.path, workspace.origin)
         ):
             raise ExecutionBlocked("Scratch must be separate from both workspaces")
+        root_identity = self._directory_identity(self.scratch_root)
         if commands:
             self.logs.initialize()
-        for command in commands:
+        for command, configured in zip(commands, profile.verification.commands):
             if stopped:
                 break
             if cancelled():
                 stopped = True
                 break
+            if self._directory_identity(self.scratch_root) != root_identity:
+                raise RecoveryRequired("Verification scratch root changed")
             scratch = Path(tempfile.mkdtemp(prefix="verify-", dir=self.scratch_root))
+            scratch_identity = self._directory_identity(scratch)
             try:
+                # Earlier trusted checks may have changed PATH targets or files.
+                # Revalidate immediately before each launch, not just at batch entry.
+                try:
+                    self._check_command(command, configured, workspace)
+                except OSError as exc:
+                    raise ExecutionBlocked("Approved executable unavailable") from exc
                 runner = run_trusted_posix
                 if os.name == "nt":
                     from .windows_runner import run_trusted_windows
@@ -331,10 +372,10 @@ class VerificationEngine:
                     timeout=profile.execution.command_timeout_seconds,
                     max_bytes=profile.execution.max_log_bytes, cancelled=cancelled)
                 if result.cleanup_confirmed:
-                    shutil.rmtree(scratch)
+                    self._remove_scratch(scratch, root_identity, scratch_identity)
             except ExecutionBlocked:
                 # No process was started by an ExecutionBlocked runner.
-                shutil.rmtree(scratch)
+                self._remove_scratch(scratch, root_identity, scratch_identity)
                 checks.append(VerificationCheck(name=command.name, status="blocked",
                                                 exit_code=None, duration_ms=0,
                                                 excerpt="Execution unavailable; inspect locally."))

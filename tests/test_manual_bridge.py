@@ -265,3 +265,73 @@ def test_released_checkpoint_review_rejects_reappearing_folder(controller):
         with pytest.raises(RecoveryRequired):
             inspect(engine, state.session_id)
     assert (path / "keep.txt").read_bytes() == b"unexpected"
+
+
+@pytest.mark.parametrize("path", [
+    "src/id_ed25519", "src/auth.json", "src/.kube/config",
+    "src/service-account-prod.json", "src/data.sqlite3", "src/terraform.tfstate",
+    "src/credentials.yaml", "src/.codex/settings.json",
+])
+def test_disclosure_rejects_sensitive_paths(path):
+    from automation.disclosure import check_disclosure_path
+    with pytest.raises(ValueError, match="Sensitive context path"):
+        check_disclosure_path(path)
+
+
+@pytest.mark.parametrize("value", [
+    "-----BEGIN PRIVATE KEY-----",
+    "ghp_" + "x" * 36,
+    "AKIA" + "X" * 16,
+    "sk-proj-" + "x" * 32,
+    "postgresql://fixture:private-value@localhost/db",
+    'Authorization: Bearer ' + "x" * 30,
+])
+def test_disclosure_signatures_do_not_echo_values(value):
+    from automation.disclosure import check_disclosure_text
+    with pytest.raises(ValueError, match="Possible credential") as exc:
+        check_disclosure_text(value, field="selected source")
+    assert value not in str(exc.value)
+
+
+def test_sensitive_task_blocks_both_prompt_formats(controller):
+    from automation.providers import prepare_request
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Fix with ghp_" + "x" * 36)
+    for prepare in (prepare_prompt, prepare_request):
+        with pytest.raises(ValueError, match="Possible credential in task"):
+            prepare(engine, state.session_id)
+    assert engine.store.get(state.session_id) == state
+
+
+def test_sensitive_selected_source_blocks_both_prompt_formats(controller):
+    from automation.providers import prepare_request
+    root, engine, profile = controller
+    (root / "src" / "private.txt").write_text("fixture = 'ghp_" + "x" * 36 + "'\n")
+    git = engine.manager.git
+    git.run(root, "add", "src/private.txt")
+    git.run(root, "commit", "-m", "Add synthetic disclosure fixture")
+    state = engine.start(profile, confirmed=True, task_text="Fix source")
+    for prepare in (prepare_prompt, prepare_request):
+        with pytest.raises(ValueError, match="Possible credential in selected source"):
+            prepare(engine, state.session_id, ["src/private.txt"])
+        assert prepare(engine, state.session_id, ["src/a.txt"])
+    assert engine.store.get(state.session_id) == state
+
+
+def test_sensitive_diagnostic_note_blocks_both_prompt_formats(controller):
+    from automation.manual_bridge import prepare_prompt_snapshot
+    from automation.providers import prepare_request
+    _, engine, profile = controller
+    state = engine.start(profile, confirmed=True, task_text="Fix source")
+    for prepare in (prepare_prompt_snapshot, prepare_request):
+        with pytest.raises(ValueError, match="Possible credential in diagnostic note"):
+            prepare(engine, state.session_id, diagnostic_note="ghp_" + "x" * 36)
+        assert prepare(engine, state.session_id, diagnostic_note="Reviewed assertion failure")
+    assert engine.store.get(state.session_id) == state
+
+
+def test_disclosure_guard_preserves_normal_source():
+    from automation.disclosure import check_disclosure_path, check_disclosure_text
+    check_disclosure_path("src/authentication.py")
+    check_disclosure_text('token = os.environ["API_TOKEN"]\nurl = "https://example.invalid"\n',
+                          field="selected source")

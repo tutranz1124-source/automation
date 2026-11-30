@@ -329,6 +329,29 @@ def assert_provider_idle(store, session_id):
             raise ProviderStopped("Provider process active or uncertain; inspect attempts")
 
 
+def _validate_transport_scope(engine, transport, workspace):
+    # Check current canonical identities again after preflight. Do not follow
+    # a replaced directory or allow a provider home inside private runtime.
+    for path in (transport.executable, transport.home, transport.scratch_root):
+        reject_redirect(path)
+        if not path.is_absolute() or path.resolve(strict=True) != path:
+            raise ProviderStopped("Provider location changed")
+    if not transport.home.is_dir() or not transport.scratch_root.is_dir():
+        raise ProviderStopped("Provider directory unavailable")
+    if not transport.executable.is_file() or _hash_file(transport.executable) != transport.executable_digest:
+        raise ProviderStopped("Provider executable changed")
+    _separate(transport.home, transport.scratch_root)
+    _separate(transport.home, engine.store.path.parent)
+    if transport.scratch_root != engine.verifier.scratch_root:
+        raise ProviderStopped("Unexpected provider scratch root")
+    for directory in (transport.home, transport.scratch_root):
+        for target in (workspace.origin, workspace.path, workspace.common_dir):
+            _separate(directory, target)
+    if any(transport.executable.is_relative_to(p) for p in
+           (workspace.origin, workspace.path, engine.store.path.parent, transport.home)):
+        raise ProviderStopped("Provider executable inside private or project storage")
+
+
 def run_batch(engine, session_id: str, transport, *, include: list[str],
               max_calls: int, approved: bool, approval, cancelled=lambda: False,
               on_iteration=lambda state, report: None, compatibility_confirmed=False,
@@ -365,11 +388,7 @@ def run_batch(engine, session_id: str, transport, *, include: list[str],
                 workspace = engine._assert_clean_or_recover(current, profile)
                 engine.verifier._check_approval(profile, current, approval, workspace)
                 if isinstance(transport, CodexTransport):
-                    for directory in (transport.home, transport.scratch_root):
-                        for target in (workspace.origin, workspace.path, workspace.common_dir):
-                            _separate(directory, target)
-                    if any(transport.executable.is_relative_to(p) for p in (workspace.origin, workspace.path)):
-                        raise ValueError("Codex executable cannot be inside target project")
+                    _validate_transport_scope(engine, transport, workspace)
                 age = (datetime.now(timezone.utc) - datetime.fromisoformat(current.updated_at)).total_seconds()
                 remaining = int(profile.execution.provider_timeout_seconds - max(0, age))
                 if remaining < 1:
@@ -385,6 +404,25 @@ def run_batch(engine, session_id: str, transport, *, include: list[str],
                     if remaining < 1:
                         raise ProviderStopped("Provider wait expired during preflight")
                     preflight_done = True
+                # Preflight can take tens of seconds. Recheck the exact session
+                # binding and current transport before disclosing source.
+                with engine._exclusive(session_id):
+                    current = engine.store.get(session_id)
+                    if (current.state != "WAITING_FOR_PROVIDER" or current.pending_operation_id
+                            or current.revision != request.revision
+                            or current.profile_digest != request.profile_digest
+                            or current.last_accepted_commit != request.base_commit
+                            or current.task_id != request.task_id
+                            or current.iteration + 1 != request.iteration):
+                        raise ProviderStopped("Session changed before inference")
+                    workspace = engine._assert_clean_or_recover(current, profile)
+                    engine.verifier._check_approval(profile, current, approval, workspace)
+                    if isinstance(transport, CodexTransport):
+                        _validate_transport_scope(engine, transport, workspace)
+                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(current.updated_at)).total_seconds()
+                    remaining = min(remaining, int(profile.execution.provider_timeout_seconds - max(0, age)))
+                    if remaining < 1 or cancelled():
+                        raise ProviderStopped("Provider wait expired or cancelled before inference")
                 result = transport.generate(request, timeout=remaining,
                                             max_patch_bytes=profile.execution.max_patch_bytes,
                                             cancelled=cancelled)

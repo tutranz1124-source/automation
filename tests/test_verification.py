@@ -127,3 +127,90 @@ def test_approval_preserves_virtualenv(context, tmp_path):
                                timeout=10, max_bytes=1024)
     assert result.status == "pass"
     assert result.log.decode().strip() == str(directory)
+
+
+def test_approval_rejects_substituted_executable(context, tmp_path):
+    from dataclasses import replace
+    import shutil
+    _, workspace, profile, state, _, patch = context
+    profile = trusted(profile, "print('ok')")
+    state = state.model_copy(update={"profile_digest": profile_digest(profile)})
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    verifier = VerificationEngine(patch, scratch)
+    approval = approve_local(profile, state.session_id, confirmed=True)
+    alternate = tmp_path / ("alternate.exe" if os.name == "nt" else "alternate")
+    shutil.copy2(sys.executable, alternate)
+    command = replace(approval.commands[0], executable=alternate,
+                      executable_digest=_hash_file(alternate))
+    with pytest.raises(ExecutionBlocked, match="Approved command changed"):
+        verifier._check_approval(profile, state, replace(approval, commands=(command,)), workspace)
+    assert verifier._check_approval(profile, state, approval, workspace) == approval.commands
+
+
+def test_other_managed_worktree_executable_is_blocked(context, tmp_path):
+    import shutil
+    _, workspace, profile, state, _, patch = context
+    other = patch.manager.worktrees / "unrelated"
+    other.mkdir()
+    exe = other / ("fixture.exe" if os.name == "nt" else "fixture")
+    shutil.copy2(sys.executable, exe)
+    raw = trusted(profile, "print('ok')").model_dump()
+    raw["verification"]["commands"][0]["argv"][0] = str(exe)
+    profile = ProjectProfile.model_validate(raw)
+    state = state.model_copy(update={"profile_digest": profile_digest(profile)})
+    approval = approve_local(profile, state.session_id, confirmed=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    with pytest.raises(ExecutionBlocked, match="inside managed project storage"):
+        VerificationEngine(patch, scratch)._check_approval(profile, state, approval, workspace)
+
+
+def test_approval_rejects_changed_bare_name_resolution(context, tmp_path, monkeypatch):
+    from automation import verification
+    _, workspace, profile, state, _, patch = context
+    raw = trusted(profile, "print('ok')").model_dump()
+    raw["verification"]["commands"][0]["argv"][0] = "fixture-python"
+    profile = ProjectProfile.model_validate(raw)
+    state = state.model_copy(update={"profile_digest": profile_digest(profile)})
+    monkeypatch.setattr(verification, "resolve_native_executable", lambda name: Path(sys.executable))
+    approval = approve_local(profile, state.session_id, confirmed=True)
+    monkeypatch.setattr(verification, "resolve_native_executable", lambda name: tmp_path / "different")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    with pytest.raises(ExecutionBlocked, match="Approved command changed"):
+        VerificationEngine(patch, scratch)._check_approval(profile, state, approval, workspace)
+
+
+def test_replaced_scratch_directory_is_preserved(context, tmp_path):
+    from automation.patch_engine import RecoveryRequired
+    _, _, _, _, _, patch = context
+    root = tmp_path / "scratch"
+    root.mkdir()
+    verifier = VerificationEngine(patch, root)
+    scratch = root / "verify-fixture"
+    scratch.mkdir()
+    root_id = verifier._directory_identity(root)
+    scratch_id = verifier._directory_identity(scratch)
+    scratch.rename(root / "original")
+    scratch.mkdir()
+    (scratch / "keep.txt").write_text("preserve")
+    with pytest.raises(RecoveryRequired, match="identity changed"):
+        verifier._remove_scratch(scratch, root_id, scratch_id)
+    assert (scratch / "keep.txt").read_text() == "preserve"
+    assert (root / "original").is_dir()
+
+
+def test_redirected_session_lock_parent(tmp_path):
+    from automation.session_lock import session_lock
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "redirected"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    with pytest.raises(ValueError):
+        with session_lock(link / "session.guard"):
+            pytest.fail("Redirected lock acquired")
+    assert not (target / "session.guard").exists()

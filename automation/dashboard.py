@@ -91,7 +91,8 @@ class ReconcileRequest(ReleaseRequest):
 
 
 async def _raw_json(request: Request, limit):
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected application/json")
     raw = bytearray()
     async for chunk in request.stream():
@@ -159,13 +160,17 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
             response = JSONResponse({"detail": "Loopback only"}, status_code=403)
         elif request.method not in {"GET", "POST"}:
             response = JSONResponse({"detail": "Method not allowed"}, status_code=405)
-        elif request.method == "POST" and request.headers.getlist("origin") != [origin]:
+        elif (request.method == "POST" or request.headers.getlist("origin")) and request.headers.getlist("origin") != [origin]:
             response = JSONResponse({"detail": "Invalid Origin"}, status_code=403)
-        elif request.headers.get("content-encoding", "identity").lower() != "identity":
+        elif request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"], ["none"]):
+            response = JSONResponse({"detail": "Cross-origin request refused"}, status_code=403)
+        elif request.headers.getlist("content-encoding") not in ([], ["identity"]):
             response = JSONResponse({"detail": "Unsupported content encoding"}, status_code=415)
         else:
             length = request.headers.getlist("content-length")
-            if length and (len(length) != 1 or not re.fullmatch(r"[0-9]{1,10}", length[0])
+            if length and request.headers.getlist("transfer-encoding"):
+                response = JSONResponse({"detail": "Ambiguous request framing"}, status_code=400)
+            elif length and (len(length) != 1 or not re.fullmatch(r"[0-9]{1,10}", length[0])
                            or int(length[0]) > MAX_JSON_BYTES):
                 response = JSONResponse({"detail": "Invalid request size"}, status_code=413)
             else:

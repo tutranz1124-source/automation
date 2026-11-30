@@ -26,7 +26,7 @@ def build_engine(runtime: Runtime) -> Orchestrator:
     hooks = _directory(runtime.root, "empty-hooks")
     scratch = _directory(runtime.root, "scratch")
     locks = _directory(runtime.root, "session-locks")
-    manager = WorkspaceManager(Git(hooks), runtime.root / "worktrees")
+    manager = WorkspaceManager(Git(hooks), runtime.root / "worktrees", runtime_root=runtime.root)
     receipt_path = runtime.root / "artifacts" / "receipts.sqlite3"
     log_path = runtime.root / "logs" / "execution.sqlite3"
     reject_redirect(receipt_path)

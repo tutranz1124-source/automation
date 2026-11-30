@@ -13,6 +13,7 @@ from pydantic import Field, ValidationError
 from typing import Annotated
 
 from .contracts import Contract, PatchEnvelope
+from .disclosure import check_diagnostic_note
 from .json_boundary import decode_json_object
 from .manual_bridge import load_response, collect_context, read_regular
 
@@ -108,8 +109,7 @@ def _assert_binding(envelope, state):
 
 def prepare_request(engine, session_id: str, include: list[str] | None = None,
                     diagnostic_note: str = "") -> ProviderRequest:
-    if not isinstance(diagnostic_note, str) or len(diagnostic_note) > 2000 or "\x00" in diagnostic_note:
-        raise ValueError("Invalid reviewed diagnostic note")
+    check_diagnostic_note(diagnostic_note)
     after, value = collect_context(engine, session_id, include)
     # The structured output schema already describes the response fields.
     # Avoid repeating the template and identities while retaining source and

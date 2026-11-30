@@ -71,7 +71,7 @@ def inspect_backup(root: Path, *, confirmed=False):
             if db.execute("SELECT 1 FROM verification_evidence LIMIT 1").fetchone() and DATABASES[2] not in before:
                 blockers.append("Verification evidence exists but execution log database is missing.")
             if rows:
-                manager = WorkspaceManager(Git(root / "empty-hooks"), root / "worktrees")
+                manager = WorkspaceManager(Git(root / "empty-hooks"), root / "worktrees", runtime_root=root)
                 engine = SimpleNamespace(store=SnapshotStore(db), manager=manager)
                 engine._workspace = lambda state, profile: Orchestrator._workspace(engine, state, profile)
                 for row in rows:
