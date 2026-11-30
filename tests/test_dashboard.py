@@ -183,3 +183,24 @@ def test_profile_validation_without_project_access(client):
     assert client.post(url, headers={**WRITE, "Content-Type": "application/json"}, content=raw).status_code == 422
     assert client.post(url, headers=WRITE, json={"project": {"root": "PRIVATE"}}).status_code == 422
     assert client.post(url, headers={**WRITE, "Content-Type": "application/json"}, content=b" " * (128 * 1024 + 1)).status_code == 413
+
+
+def test_reconcile_requires_explicit_confirmation_and_revision():
+    from automation.store import StateConflict
+    calls = []
+
+    def reconcile(session, *, confirmed, expected_revision):
+        calls.append((session, confirmed, expected_revision))
+        raise StateConflict("Stale")
+
+    engine = SimpleNamespace(reconcile=reconcile)
+    session = "a"*32
+    url = f"/api/sessions/{session}/control/reconcile"
+    with TestClient(create_app(engine, token=TOKEN), base_url=ORIGIN,
+                    client=("127.0.0.1", 12345)) as c:
+        assert c.post(url, headers=WRITE, json={"confirm": True}).status_code == 422
+        assert c.post(url, headers=WRITE, json={"confirm": False, "expected_revision": 2}).status_code == 409
+        assert c.post(url, headers=AUTH, json={"confirm": True, "expected_revision": 2}).status_code == 403
+        assert calls == []
+        assert c.post(url, headers=WRITE, json={"confirm": True, "expected_revision": 2}).status_code == 409
+        assert calls == [(session, True, 2)]

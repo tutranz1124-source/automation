@@ -18,7 +18,7 @@ from .contracts import PatchEnvelope, ProjectProfile, RunState, VerificationRepo
 from .git import GitError
 from .patch_engine import PatchEngine, RecoveryRequired
 from .paths import reject_redirect
-from .store import StateStore, utc_now
+from .store import StateStore, StateConflict, utc_now
 from .session_lock import SessionBusy, session_lock
 from .verification import VerificationEngine, LocalApproval, ExecutionBlocked, approve_local
 from .workspace import ManagedWorkspace, WorkspaceManager
@@ -337,7 +337,7 @@ class Orchestrator:
                 return self.store.get(session_id)
             raise ValueError("Session is not resumable")
 
-    def reconcile(self, session_id, *, confirmed: bool):
+    def reconcile(self, session_id, *, confirmed: bool, expected_revision=None):
         """Explicit evidence-only recovery; never replay external operations."""
         if confirmed is not True:
             raise ValueError("Confirm all interrupted processes have stopped before reconciliation")
@@ -345,6 +345,8 @@ class Orchestrator:
         with self._exclusive(session_id):
             from .codex_provider import assert_provider_idle
             assert_provider_idle(self.store, session_id)
+            if expected_revision is not None and self.store.get(session_id).revision != expected_revision:
+                raise StateConflict("Recovery revision changed; inspect again")
             return reconcile_checkpoint(self, session_id)
 
     def release(self, session_id, *, confirmed: bool):

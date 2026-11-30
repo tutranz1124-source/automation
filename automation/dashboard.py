@@ -75,6 +75,10 @@ class ReleaseRequest(Contract):
     confirm: bool
 
 
+class ReconcileRequest(ReleaseRequest):
+    expected_revision: Annotated[int, Field(ge=0)]
+
+
 async def _body(request: Request, model, limit=MAX_JSON_BYTES):
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected application/json")
@@ -299,6 +303,12 @@ def create_app(engine, *, port: int = 8765, token: str | None = None,
                 raise HTTPException(409, "Explicit release confirmation required")
             branch = await _call(engine.release, session_id, confirmed=True)
             return {"released": True, "retained_branch": branch}
+        if action == "reconcile":
+            body = await _body(request, ReconcileRequest, 1024)
+            if not body.confirm:
+                raise HTTPException(409, "Explicit recovery confirmation required")
+            return _dump(await _call(engine.reconcile, session_id, confirmed=True,
+                                     expected_revision=body.expected_revision))
         operations = {"pause": engine.pause, "resume": engine.resume, "cancel": engine.cancel_waiting}
         if action not in operations:
             raise HTTPException(404, "Unknown action")
