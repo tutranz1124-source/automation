@@ -90,3 +90,13 @@ Run `start.bat doctor` to check installed dependencies, Git and runner availabil
 ## Offline acceptance demo
 
 Run `start.bat demo` to exercise the real engine on a new temporary Git repository and runtime, without calling Codex or touching an existing project. Three fixed provider responses exercise success, failing verification/rollback, and verified completion. The demo also checks pause/resume across reopened services, reports, attempts, original repository preservation and idempotent release. Exit code 0 means this fixture passed; it does not certify Windows on another machine, browser behavior, or provider permissions. Failure retains the temporary fixture path and reports the failed stage; `--keep` also retains a successful fixture. See [release gates](docs/P7E_RELEASE.md).
+
+### Codex compatibility check (no inference)
+
+After installing the official native CLI and signing in with ChatGPT in a dedicated CODEX_HOME, run:
+
+```bat
+start.bat provider-check --executable "C:\Tools\codex.exe" --codex-home "C:\Private\codex-automation"
+```
+
+This checks version, required help flags and reported login mode; it does not send a model prompt, prove the sandbox, or verify account quota. An interrupted probe blocks subsequent automated calls in the same runtime until explicitly acknowledged with `start.bat provider-check-ack --confirm-stopped` after local process inspection. See [P8-C](docs/P8C_COMPATIBILITY.md). Do not enable live automation based only on this check.

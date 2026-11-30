@@ -71,7 +71,14 @@ def _environment(executable: Path, home: Path, scratch: Path) -> dict[str, str]:
     env = {name: os.environ[name] for name in names if name in os.environ}
     env["CODEX_HOME"] = str(home)
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(scratch)
-    env["PATH"] = os.pathsep.join([str(executable.parent), os.defpath])
+    # In particular, Windows os.defpath may include a relative "." entry.
+    system_dirs = [part for part in os.defpath.split(os.pathsep) if Path(part).is_absolute()]
+    if os.name == "nt":
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        if not system.is_absolute():
+            raise ValueError("Invalid Windows system directory")
+        system_dirs = [str(system / "System32"), str(system)]
+    env["PATH"] = os.pathsep.join(dict.fromkeys([str(executable.parent), *system_dirs]))
     env["LANG"] = "C"
     return env
 
@@ -122,6 +129,8 @@ class CodexTransport:
         for path in (executable, home, scratch_root):
             reject_redirect(path)
         _separate(home, scratch_root)
+        if home == (Path.home() / ".codex").resolve():
+            raise ValueError("Use a dedicated Codex home, not the default login directory")
         return cls(executable, _hash_file(executable), home, scratch_root)
 
     def preflight(self, *, timeout, cancelled=lambda: False):
@@ -142,7 +151,8 @@ class CodexTransport:
                     raise ProviderStopped("Preflight output exceeded capture limit")
                 return result.log.decode("utf-8", errors="replace")
             version = probe(["--version"])
-            if not re.search(r"\bcodex(?:-cli)?\s+\d+\.\d+\.\d+", version, re.I):
+            match = re.fullmatch(r"\s*codex(?:-cli)?\s+(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,80})?)\s*", version, re.I)
+            if not match:
                 raise ProviderStopped("Unrecognized Codex version output")
             help_text = probe(["exec", "--help"])
             required = ("--ephemeral", "--ignore-user-config", "--ignore-rules",
@@ -151,8 +161,13 @@ class CodexTransport:
                 raise ProviderStopped("Installed Codex lacks required flags")
             login = probe(["login", "status"])
             # Refuse unknown/auth-key output. Never print identity or auth output.
-            if not re.search(r"(?im)^\s*logged in using chatgpt\s*$", login):
+            if not re.fullmatch(r"\s*logged in using chatgpt\s*", login, re.I):
                 raise ProviderStopped("ChatGPT login not confirmed by supported status output")
+            return {"version": match.group(1), "required_flags_present": True,
+                    "chatgpt_login_reported": True, "executable_sha256": self.executable_digest,
+                    "policy_sha256": hashlib.sha256(json.dumps(
+                        codex_arguments(Path("schema.json"), Path("response.json")),
+                        ensure_ascii=True).encode("utf-8")).hexdigest()}
         except ProviderUncertain:
             preserve = True
             raise
@@ -199,9 +214,42 @@ class AttemptLedger:
                 iteration INTEGER NOT NULL, revision INTEGER NOT NULL,
                 prompt_digest TEXT NOT NULL, status TEXT NOT NULL,
                 PRIMARY KEY(session_id, iteration))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS provider_probe_v1 (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                status TEXT NOT NULL CHECK(status IN ('started','uncertain')))""")
+
+    @staticmethod
+    def _assert_no_probe(db):
+        if db.execute("SELECT 1 FROM provider_probe_v1 LIMIT 1").fetchone():
+            raise ProviderStopped("Unresolved compatibility probe; inspect and acknowledge locally")
+
+    def begin_probe(self):
+        with self.store.connection(write=True) as db:
+            self._assert_no_probe(db)
+            if db.execute("SELECT 1 FROM provider_attempts_v1 WHERE status IN ('started','uncertain') LIMIT 1").fetchone():
+                raise ProviderStopped("Unresolved provider attempt; inspect first")
+            db.execute("INSERT INTO provider_probe_v1 VALUES (1,'started')")
+
+    def finish_probe(self, *, uncertain=False):
+        with self.store.connection(write=True) as db:
+            if uncertain:
+                result = db.execute("UPDATE provider_probe_v1 SET status='uncertain' WHERE singleton=1 AND status='started'")
+            else:
+                result = db.execute("DELETE FROM provider_probe_v1 WHERE singleton=1 AND status='started'")
+            if result.rowcount != 1:
+                raise ProviderStopped("Compatibility probe outcome uncertain")
+
+    def acknowledge_probe(self, *, confirmed):
+        if confirmed is not True:
+            raise ValueError("Confirm probe and all descendants stopped locally")
+        with self.store.connection(write=True) as db:
+            result = db.execute("DELETE FROM provider_probe_v1 WHERE singleton=1")
+            if result.rowcount != 1:
+                raise ProviderStopped("No unresolved compatibility probe")
 
     def claim(self, request):
         with self.store.connection(write=True) as db:
+            self._assert_no_probe(db)
             if db.execute("SELECT 1 FROM provider_attempts_v1 WHERE status IN ('started','uncertain') LIMIT 1").fetchone():
                 raise ProviderStopped("Unresolved provider process; inspect before starting another call")
             try:
@@ -240,6 +288,34 @@ class AttemptLedger:
                 (session_id, iteration))
             if result.rowcount != 1:
                 raise ProviderStopped("No unresolved attempt at this iteration")
+
+
+def check_provider(store, lock_dir, transport, *, timeout=45):
+    """No model call or project context. Guard interrupted local CLI probes."""
+    if not 3 <= timeout <= 120:
+        raise ValueError("Probe timeout must be 3–120 seconds")
+    with session_lock(lock_dir / "codex-provider.guard"):
+        ledger = AttemptLedger(store)
+        ledger.begin_probe()
+        try:
+            details = transport.preflight(timeout=timeout)
+        except ProviderUncertain:
+            ledger.finish_probe(uncertain=True)
+            raise
+        except ProviderStopped:
+            ledger.finish_probe()
+            raise
+        except BaseException:
+            # Preserve the claim on any unexpected error or interruption.
+            raise
+        ledger.finish_probe()
+        return {"preflight_passed": True, **details, "sandbox_verified": False,
+                "live_inference_verified": False, "inference_requested": False}
+
+
+def acknowledge_provider_probe(store, lock_dir, *, confirmed):
+    with session_lock(lock_dir / "codex-provider.guard"):
+        AttemptLedger(store).acknowledge_probe(confirmed=confirmed)
 
 
 def assert_provider_idle(store, session_id):

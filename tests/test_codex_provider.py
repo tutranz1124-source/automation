@@ -192,3 +192,85 @@ def test_uncertain_preflight_preserves_scratch(tmp_path, monkeypatch):
     with pytest.raises(module.ProviderUncertain):
         transport.preflight(timeout=30)
     assert len(list(scratch.iterdir())) == 1
+
+
+def test_provider_check_reports_only_safe_metadata(tmp_path):
+    from automation.codex_provider import check_provider
+    from automation.store import StateStore
+    store = StateStore(tmp_path / "state.sqlite3")
+    store.initialize()
+
+    class LocalProbe:
+        def preflight(self, *, timeout):
+            assert timeout == 45
+            return {"version": "0.150.0", "required_flags_present": True,
+                    "chatgpt_login_reported": True, "executable_sha256": "a"*64,
+                    "policy_sha256": "b"*64}
+
+    result = check_provider(store, tmp_path, LocalProbe())
+    assert result["preflight_passed"]
+    assert result["inference_requested"] is False
+    assert result["sandbox_verified"] is False
+    assert check_provider(store, tmp_path, LocalProbe()) == result
+
+
+def test_uncertain_probe_requires_acknowledgement(tmp_path):
+    from automation.codex_provider import check_provider, acknowledge_provider_probe, ProviderUncertain
+    from automation.store import StateStore
+    from types import SimpleNamespace
+    store = StateStore(tmp_path / "state.sqlite3")
+    store.initialize()
+
+    class Broken:
+        def preflight(self, *, timeout):
+            raise ProviderUncertain("unknown cleanup")
+
+    with pytest.raises(ProviderUncertain):
+        check_provider(store, tmp_path, Broken())
+    with pytest.raises(ProviderStopped, match="Unresolved compatibility probe"):
+        check_provider(store, tmp_path, Broken())
+    with pytest.raises(ProviderStopped, match="Unresolved compatibility probe"):
+        AttemptLedger(store).claim(SimpleNamespace())
+    with pytest.raises(ValueError):
+        acknowledge_provider_probe(store, tmp_path, confirmed=False)
+    acknowledge_provider_probe(store, tmp_path, confirmed=True)
+    with pytest.raises(ProviderUncertain):
+        check_provider(store, tmp_path, Broken())
+
+
+def test_known_probe_failure_can_be_rechecked(tmp_path):
+    from automation.codex_provider import check_provider
+    from automation.store import StateStore
+    store = StateStore(tmp_path / "state.sqlite3")
+    store.initialize()
+
+    class Broken:
+        def preflight(self, *, timeout):
+            raise ProviderStopped("missing flags")
+
+    for _ in range(2):
+        with pytest.raises(ProviderStopped, match="missing flags"):
+            check_provider(store, tmp_path, Broken())
+
+
+def test_provider_path_excludes_relative_entries(tmp_path):
+    import os
+    env = _environment(tmp_path / "codex", tmp_path / "home", tmp_path / "scratch")
+    assert all(Path(entry).is_absolute() for entry in env["PATH"].split(os.pathsep))
+
+
+def test_preflight_returns_sanitized_version(tmp_path, monkeypatch):
+    from automation import codex_provider as module
+    from automation.verification import ProcessResult
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    transport = module.CodexTransport(tmp_path / "codex", "a"*64, tmp_path, scratch)
+    outputs = iter([b"codex-cli 0.150.0\n", b"--ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --output-schema --output-last-message",
+                    b"Logged in using ChatGPT\n"])
+    monkeypatch.setattr(module, "_checked_run", lambda *args, **kwargs:
+                        ProcessResult("pass", 0, 1, next(outputs), False, True))
+    result = transport.preflight(timeout=30)
+    assert result["version"] == "0.150.0"
+    assert result["chatgpt_login_reported"] is True
+    assert len(result["policy_sha256"]) == 64
+    assert list(scratch.iterdir()) == []

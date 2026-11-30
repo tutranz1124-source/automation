@@ -85,6 +85,12 @@ def main(argv=None) -> int:
     codex.add_argument("--approve-trusted", action="store_true")
     codex.add_argument("--confirm-provider-tested", action="store_true",
                        help="Attest installed-version permissions were tested locally on a disposable project")
+    check = sub.add_parser("provider-check", help="Check local Codex version, flags and login without inference")
+    check.add_argument("--executable", type=Path, required=True)
+    check.add_argument("--codex-home", type=Path, required=True)
+    check.add_argument("--timeout", type=int, default=45)
+    probe_ack = sub.add_parser("provider-check-ack", help="Acknowledge interrupted compatibility probe")
+    probe_ack.add_argument("--confirm-stopped", action="store_true")
     attempts = sub.add_parser("provider-attempts", help="List local provider attempt metadata")
     attempts.add_argument("session")
     ack = sub.add_parser("provider-ack", help="Resolve interrupted provider attempt without retrying it")
@@ -185,6 +191,23 @@ def main(argv=None) -> int:
                                   approval=approval, on_iteration=iteration_finished,
                                   compatibility_confirmed=args.confirm_provider_tested)
                 _state(state)
+            elif args.command == "provider-check":
+                from .codex_provider import CodexTransport, check_provider, ProviderStopped, ProviderUncertain
+                transport = CodexTransport.create(args.executable, args.codex_home, engine.verifier.scratch_root)
+                try:
+                    result = check_provider(store, engine.lock_dir, transport, timeout=args.timeout)
+                except ProviderStopped as exc:
+                    # These exceptions carry fixed local diagnostics, never CLI output.
+                    _json({"preflight_passed": False, "reason": str(exc),
+                           "cleanup_uncertain": isinstance(exc, ProviderUncertain),
+                           "sandbox_verified": False, "live_inference_verified": False,
+                           "inference_requested": False})
+                    return 1
+                _json(result)
+            elif args.command == "provider-check-ack":
+                from .codex_provider import acknowledge_provider_probe
+                acknowledge_provider_probe(store, engine.lock_dir, confirmed=args.confirm_stopped)
+                _json({"acknowledged": True, "sandbox_verified": False})
             elif args.command == "provider-attempts":
                 from .codex_provider import AttemptLedger
                 _json(AttemptLedger(store).history(args.session))
